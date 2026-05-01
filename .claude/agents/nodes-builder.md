@@ -16,24 +16,38 @@ A node:
 
 The graph (`src/agent/graph.py`) wires nodes via `StateGraph`. Edges are conditional based on state.
 
-Standard nodes for Time Anomaly:
+Standard nodes for Time Anomaly (the canonical list — match `src/agent/nodes/__init__.py`):
+
+READ / ROUTE (no Bullhorn, no SMS):
 - `load_alert` — hydrate state from DB
-- `run_detectors` — call detectors, persist new alerts
+- `run_detectors` — call detectors, persist new alerts (this node writes the audit event for the sweep — detectors are pure functions and do NOT write events themselves)
+- `parse_reply` — maps "1/2/3/4" to branch (with multi-turn handling for "Not Active")
+- `route_branch` — conditional edge router (a router function used by `add_conditional_edges`, not a state node — does not return a state update or write an audit row)
+- `close_alert` — terminal node, writes final state to `agent_alerts.state` + `resolved_at`
+
+COMMS (Twilio + Resend stubs in Phase 3, real impl in Phase 5/7):
 - `send_sms` — outbound Twilio
 - `wait_for_reply` — pauses graph, schedules SLA timer via SQS
-- `parse_reply` — maps "1/2/3/4" to branch (with multi-turn handling for "Not Active")
-- `route_branch` — conditional edge router
-- `apply_charge_hold` (auto, BH1 ATS API)
-- `release_charge_hold` (auto, BH1 ATS API)
-- `apply_end_placement` (auto, BH1 ATS API — preceded by confirm_intent + multi-turn data gathering)
-- `add_placement_note` (auto, BH1 ATS API)
-- `send_recruiter_email` (auto, Resend)
-- `request_human_dnw` — HITL: queues alert with "Mark DNW in BTE" recommended action and pauses
-- `request_human_reverse_dnw` — HITL: same pattern for reversal
+- `send_recruiter_email` — outbound Resend
+
+BULLHORN ATS WRITES (auto, BH1 ATS API — must be bracketed by `confirm_intent` before and `verify_write` after):
+- `apply_charge_hold`
+- `release_charge_hold`
+- `update_placement_end_date`
+- `update_placement_status`
+- `add_placement_note`
+
+RECHECK / VERIFY:
+- `confirm_intent` — required predecessor for any Bullhorn write; supports `dry_run` short-circuit
+- `verify_write` — required successor for any Bullhorn write; reads back the entity and asserts the field matches expectations
+
+HITL (BTE — agent never logs in, only queues an entry for a human):
+- `request_human_dnw` — queues alert with "Mark DNW in BTE" recommended action, sets state to HITL_PENDING, ends graph
+- `request_human_reverse_dnw` — same pattern for reversal
 - `escalate_to_hitl_full` — full HITL handoff (biz outreach, no response)
-- `confirm_intent` — required predecessor for any Bullhorn write
-- `verify_write` — required successor for any Bullhorn write
-- `close_alert` — terminal node, writes final state (Employee corrected, Agent auto-resolved, Manually resolved, Permanent exception, Cycle exception)
+
+PLANNED FOR PHASE 4 (not yet implemented):
+- `set_resolution_state` — sits between `verify_write` and `close_alert`. Maps the path the alert took through the graph to one of the five terminal resolution values (`EMPLOYEE_CORRECTED`, `AGENT_AUTO_RESOLVED`, `MANUALLY_RESOLVED`, `PERMANENT_EXCEPTION`, `CYCLE_EXCEPTION`) and writes it onto `state["alert_state"]` so `close_alert` can persist it. Today, `close_alert` reads `state["alert_state"]` verbatim from whatever the predecessor set, which means Phase 3c BH-write paths still arrive at `close_alert` with `state["alert_state"] == "AGENT_PROCESSING"` — fix this in Phase 4.
 
 Hard rules:
 - Any node that writes to Bullhorn ATS MUST be preceded by `confirm_intent` and followed by `verify_write`. No exceptions.
