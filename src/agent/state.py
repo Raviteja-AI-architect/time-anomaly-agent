@@ -65,3 +65,8 @@ class TimeAnomalyAlertState(TypedDict, total=False):
     hitl_recommended_action: str | None    # human-readable action description
     hitl_deeplink_url: str | None          # BTE deep-link for the human to click
     hitl_queued_at: str | None             # ISO datetime string
+
+    # ---------------------------------------------------------- BH write routing
+    # Caller sets this before routing to confirm_intent so the graph knows which
+    # BH write node to fan out to after the gate passes.
+    pending_bh_action: str | None  # 'apply_charge_hold' | 'release_charge_hold' | 'update_placement_end_date' | 'update_placement_status' | 'add_placement_note'
