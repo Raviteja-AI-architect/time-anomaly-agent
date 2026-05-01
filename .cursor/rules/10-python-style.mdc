@@ -1,0 +1,15 @@
+---
+description: Python style for this project
+globs: ["**/*.py"]
+alwaysApply: false
+---
+
+- Python 3.11+. Use `from __future__ import annotations` at top of every module.
+- Type hints on every public function. Use `from typing import` where needed.
+- Async-first. SQLAlchemy sessions are `AsyncSession`. HTTP clients use `httpx.AsyncClient`.
+- No `print()`. Use `logging.getLogger(__name__)` (or `structlog.get_logger(__name__)`).
+- Dataclasses for value objects. Pydantic for API request/response and settings.
+- Imports: stdlib, then third-party, then `src.*`. Sort alphabetically within group.
+- No bare `except:`. Catch specific exceptions.
+- Do not write multi-line docstrings unless the function is a public API surface. One-line is fine.
+- Use `ruff` for formatting and linting; line length 100.

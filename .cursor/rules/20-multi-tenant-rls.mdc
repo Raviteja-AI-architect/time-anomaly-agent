@@ -1,0 +1,20 @@
+---
+description: Multi-tenant + RLS rules — applies to db, migrations, agent code
+globs: ["src/db/**", "src/agent/**", "src/api/**", "migrations/**"]
+alwaysApply: false
+---
+
+EVERY business-data table MUST have:
+- `tenant_id UUID NOT NULL` column
+- Index on `(tenant_id, ...other_keys)`
+- RLS policy: `CREATE POLICY tenant_isolation ON <table> USING (tenant_id = current_setting('app.tenant_id')::uuid)`
+- `ALTER TABLE <table> ENABLE ROW LEVEL SECURITY;`
+- `ALTER TABLE <table> FORCE ROW LEVEL SECURITY;`
+
+EVERY query that touches business data MUST go through `get_tenant_session(tenant_id)` which runs `SET LOCAL app.tenant_id = '<uuid>'` before yielding the session.
+
+Platform-wide tables (`tenants`, `migration_history`) are exempt and use `get_platform_session()`.
+
+If you write a model without `tenant_id` and it is not in the platform-wide allowlist, the migration will fail review.
+
+Every multi-tenant table needs a corresponding RLS isolation test in `tests/integration/test_rls.py` proving that a query as tenant A cannot see tenant B's rows.

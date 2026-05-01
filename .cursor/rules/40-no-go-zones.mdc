@@ -1,0 +1,17 @@
+---
+description: Things that must never happen
+alwaysApply: true
+---
+
+NEVER:
+- Write secrets to code or commit them. All credentials via env vars.
+- Hit Bullhorn or Twilio production APIs from tests.
+- Disable RLS on a tenant-scoped table.
+- Skip a migration number. Migrations are sequential: 001, 002, 003.
+- Use `--no-verify` on git commits.
+- Add `print()` statements. Use the logger.
+- Put mock or fixture data in `src/`. Test data goes in `tests/fixtures/`.
+- Catch `Exception` broadly without re-raising.
+- Take an irreversible Bullhorn ATS action (end placement, charge hold) without a `confirm_intent` and `verify_write` neighbor in the graph.
+- AUTOMATE BTE. Do not write Playwright/Selenium/RPA/AJAX-replay code targeting BTE. BTE actions are HITL only.
+- Have the agent log into BTE under any circumstances.

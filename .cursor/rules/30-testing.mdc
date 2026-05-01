@@ -1,0 +1,21 @@
+---
+description: Testing rules
+globs: ["**/*.py", "tests/**"]
+alwaysApply: false
+---
+
+TDD is the default. Write the test first. Watch it fail. Then write code.
+
+- `tests/unit/` — no DB, no network. Pure logic. Fast.
+- `tests/integration/` — uses Postgres test DB (created fresh per session).
+- `tests/fixtures/` — JSON/SQL fixtures only, no Python logic.
+
+Use `pytest-asyncio` with `asyncio_mode = "auto"`.
+
+For Bullhorn API: never hit the real API in tests. Use `respx` to mock httpx, or fixtures.
+For Twilio: never send real SMS in tests. Patch the client.
+For Claude LLM: use a deterministic fake in tests. Real LLM only in one explicitly-marked smoke test.
+
+Test naming: `test_<unit>_<scenario>_<expected_outcome>`. Example: `test_detector_a1_with_missing_timesheet_creates_alert`.
+
+Every multi-tenant table change requires an RLS isolation test before merge.

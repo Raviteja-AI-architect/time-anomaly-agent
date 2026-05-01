@@ -1,0 +1,14 @@
+---
+description: Project context, always loaded
+alwaysApply: true
+---
+
+This is the Time Anomaly Agent — a standalone Python service that detects timesheet anomalies in Bullhorn ATS and resolves them via SMS, escalating to HITL for any BTE action.
+
+Stack: Python 3.11, FastAPI, LangGraph, SQLAlchemy async, Postgres 16 with RLS, Alembic, Twilio, Resend.
+
+Read CLAUDE.md at repo root for full context, hard rules, action authority split, and folder map. Follow it strictly.
+
+When asked to do something, prefer to delegate to the right Claude Code sub-agent in `.claude/agents/` if one matches the task. The 6 sub-agents are: schema-architect, detector-builder, gateway-builder, nodes-builder, test-writer, code-reviewer.
+
+CRITICAL: BTE actions (mark DNW, reverse DNW) are ALWAYS HITL. The agent never automates BTE in any form.
