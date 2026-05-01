@@ -534,3 +534,167 @@ async def test_bullhorn_credentials_one_per_tenant() -> None:
         await sess.execute(
             text("DELETE FROM tenants WHERE id = :id"), {"id": str(tenant_id)}
         )
+
+
+TENANT_SCOPED_TABLES = (
+    "placements",
+    "timesheets",
+    "agent_alerts",
+    "agent_alert_events",
+    "exception_registry",
+    "agent_settings",
+    "bullhorn_credentials",
+)
+
+
+@pytest.mark.parametrize("table_name", TENANT_SCOPED_TABLES)
+async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
+    """Tenant B must see zero rows owned by Tenant A in every tenant-scoped table."""
+    tenant_a = _uuid()
+    tenant_b = _uuid()
+    placement_a = _uuid()
+    placement_b = _uuid()
+    timesheet_a = _uuid()
+    timesheet_b = _uuid()
+    alert_a = _uuid()
+    alert_b = _uuid()
+    event_a = _uuid()
+    event_b = _uuid()
+    exception_a = _uuid()
+    exception_b = _uuid()
+    setting_a = _uuid()
+    setting_b = _uuid()
+    cred_a = _uuid()
+    cred_b = _uuid()
+
+    async with admin_session() as sess:
+        for tid, slug in [(tenant_a, f"iso-a-{tenant_a}"), (tenant_b, f"iso-b-{tenant_b}")]:
+            await sess.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+                {"id": str(tid), "name": "Isolation Tenant", "slug": slug},
+            )
+        for pid, tid, bh in [
+            (placement_a, tenant_a, f"bh-iso-a-{placement_a}"),
+            (placement_b, tenant_b, f"bh-iso-b-{placement_b}"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO placements (id, tenant_id, bullhorn_id, candidate_name)"
+                    " VALUES (:id, :tid, :bh, :name)"
+                ),
+                {"id": str(pid), "tid": str(tid), "bh": bh, "name": "Iso Candidate"},
+            )
+        for tsid, tid, pid, bh in [
+            (timesheet_a, tenant_a, placement_a, f"ts-iso-a-{timesheet_a}"),
+            (timesheet_b, tenant_b, placement_b, f"ts-iso-b-{timesheet_b}"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO timesheets (id, tenant_id, bullhorn_id, placement_id, week_ending)"
+                    " VALUES (:id, :tid, :bh, :pid, :we)"
+                ),
+                {
+                    "id": str(tsid),
+                    "tid": str(tid),
+                    "bh": bh,
+                    "pid": str(pid),
+                    "we": date(2025, 1, 5),
+                },
+            )
+        await _insert_alert(sess, alert_a, tenant_a, placement_a)
+        await _insert_alert(sess, alert_b, tenant_b, placement_b)
+        for eid, aid, tid in [(event_a, alert_a, tenant_a), (event_b, alert_b, tenant_b)]:
+            await sess.execute(
+                text(
+                    "INSERT INTO agent_alert_events (id, alert_id, tenant_id, event_type)"
+                    " VALUES (:id, :aid, :tid, :etype)"
+                ),
+                {"id": str(eid), "aid": str(aid), "tid": str(tid), "etype": "detected"},
+            )
+        for xid, tid in [(exception_a, tenant_a), (exception_b, tenant_b)]:
+            await sess.execute(
+                text(
+                    "INSERT INTO exception_registry"
+                    " (id, tenant_id, alert_type, entity_id, created_by)"
+                    " VALUES (:id, :tid, :atype, :eid, :by)"
+                ),
+                {
+                    "id": str(xid),
+                    "tid": str(tid),
+                    "atype": "group_a1_first_miss",
+                    "eid": f"entity-{xid}",
+                    "by": "test",
+                },
+            )
+        for sid, tid, val in [(setting_a, tenant_a, 2), (setting_b, tenant_b, 3)]:
+            await sess.execute(
+                text(
+                    "INSERT INTO agent_settings (id, tenant_id, setting_key, setting_value)"
+                    " VALUES (:id, :tid, :key, :val)"
+                ).bindparams(bindparam("val", type_=JSON())),
+                {
+                    "id": str(sid),
+                    "tid": str(tid),
+                    "key": "group_a.consecutive_miss_threshold",
+                    "val": val,
+                },
+            )
+        for cid, tid, suffix in [(cred_a, tenant_a, "a"), (cred_b, tenant_b, "b")]:
+            await sess.execute(
+                text(
+                    "INSERT INTO bullhorn_credentials"
+                    " (id, tenant_id, encrypted_access_token, encrypted_refresh_token,"
+                    "  token_expires_at, rest_url)"
+                    " VALUES (:id, :tid, :at, :rt, :exp, :url)"
+                ),
+                {
+                    "id": str(cid),
+                    "tid": str(tid),
+                    "at": f"enc-access-{suffix}",
+                    "rt": f"enc-refresh-{suffix}",
+                    "exp": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    "url": f"https://rest.bullhornstaffing.com/rest-services/{suffix}",
+                },
+            )
+
+    async with app_session(tenant_b) as sess:
+        result = await sess.execute(
+            text(f"SELECT count(*) FROM {table_name} WHERE tenant_id = :tenant_id"),
+            {"tenant_id": str(tenant_a)},
+        )
+        assert result.scalar_one() == 0
+
+    async with admin_session() as sess:
+        await sess.execute(text("SET LOCAL session_replication_role = replica"))
+        await sess.execute(
+            text("DELETE FROM agent_alert_events WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM agent_alerts WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM timesheets WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM placements WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM exception_registry WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM agent_settings WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM bullhorn_credentials WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :a OR id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )

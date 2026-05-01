@@ -17,6 +17,9 @@ AdminSessionLocal = async_sessionmaker(_AdminEngine, expire_on_commit=False)
 @asynccontextmanager
 async def get_tenant_session(tenant_id: UUID) -> AsyncGenerator[AsyncSession, None]:
     """Yield an async session with RLS app.tenant_id set for the transaction."""
+    if tenant_id is None:
+        msg = "tenant_id is required for get_tenant_session; refusing to run without RLS scope"
+        raise ValueError(msg)
     async with AsyncSessionLocal() as session:
         async with session.begin():
             # asyncpg can't parameterise SET LOCAL; UUID is safe to interpolate
