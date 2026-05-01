@@ -1,0 +1,24 @@
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from src.config.settings import settings
+
+_engine = create_async_engine(settings.DATABASE_URL, echo=False)
+_AdminEngine = create_async_engine(settings.DATABASE_ADMIN_URL, echo=False)
+
+AsyncSessionLocal = async_sessionmaker(_engine, expire_on_commit=False)
+AdminSessionLocal = async_sessionmaker(_AdminEngine, expire_on_commit=False)
+
+
+@asynccontextmanager
+async def get_tenant_session(tenant_id: UUID) -> AsyncGenerator[AsyncSession, None]:
+    """Yield an async session with RLS app.tenant_id set for the transaction."""
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            # asyncpg can't parameterise SET LOCAL; UUID is safe to interpolate
+            await session.execute(text(f"SET LOCAL app.tenant_id = '{tenant_id}'"))
+            yield session
