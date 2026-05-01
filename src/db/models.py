@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     ForeignKey,
     Index,
@@ -57,6 +58,7 @@ class Placement(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "bullhorn_id", name="uq_placements_tenant_bh_id"),
         Index("idx_placements_tenant_bh_id", "tenant_id", "bullhorn_id"),
+        Index("idx_placements_tenant_employment", "tenant_id", "employment_type"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -77,6 +79,7 @@ class Placement(Base):
     status: Mapped[str | None] = mapped_column(Text, nullable=True)
     timesheet_cycle_frequency: Mapped[str | None] = mapped_column(Text, nullable=True)
     timesheet_cycle_anchor_day: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    employment_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
     )
@@ -227,6 +230,11 @@ class ExceptionRegistry(Base):
             "idx_exception_registry_lookup",
             "tenant_id", "agent_id", "alert_type", "entity_type", "entity_id",
         ),
+        CheckConstraint(
+            "(scope = 'PERMANENT' AND period_end_date IS NULL)"
+            " OR (scope = 'CYCLE' AND period_end_date IS NOT NULL)",
+            name="chk_exception_registry_scope_periodicity",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -244,6 +252,7 @@ class ExceptionRegistry(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(Text, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    period_end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     magnitude_threshold: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
     original_magnitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
