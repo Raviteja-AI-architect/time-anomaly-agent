@@ -13,7 +13,16 @@ Prompts for Claude Code (main driver per phase) and Cursor (inline `Cmd+K` micro
 
 # PHASE 1 — Schema + RLS
 
-**Goal:** Build the 8-table multi-tenant schema with RLS, models, migrations, RLS isolation tests, and demo seed.
+**Goal:** Build the multi-tenant schema with RLS, models, migrations, RLS isolation tests, and demo seed.
+
+> **Status: SHIPPED.** The prompt below has been retro-fitted to match what actually landed in `src/db/models.py` and migrations 001–006. Differences from the original prompt:
+> - Cache tables are named `placements` and `timesheets` (not `placements_cache` / `timesheets_cache`).
+> - Timesheet hours columns are `regular_hours`, `ot_hours`, `total_hours`, with `week_ending` (not `hours_reg` / `hours_ot` / `hours_total` / `period_end_date`).
+> - Bullhorn credentials live in their own `bullhorn_credentials` table (migration 005), not on `tenants` as inline encrypted bytes.
+> - `agent_alert_events` columns are `event_type`, `actor_type`, `actor_id`, `metadata`, `reversal_available`, `prior_state_snapshot`, `reverses_event_id` (no `node_name` / `state_before` / `state_after` / `payload`).
+> - `agent_settings` row shape is `(tenant_id, agent_type, setting_key, setting_value)` with UNIQUE on the triple — not `(tenant_id, key)`.
+> - `agent_alerts` uses `pay_period_start` (nullable) + `pay_period_end` (NOT NULL) — not a single `period_end_date`.
+> - `sms_conversations` was specced here but **deferred to Phase 5** (see Phase 5 prereqs). It is NOT in the shipped schema.
 
 ## Claude Code prompt
 
@@ -28,55 +37,79 @@ Tables to create (in this order, each its own migration):
 
 1. tenants (platform-wide, no tenant_id):
    id UUID PK, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL, is_active BOOL,
-   bullhorn_creds_encrypted BYTEA, bullhorn_creds_kek_version INT,
+   bullhorn_rest_url TEXT NULL (per-tenant cluster URL discovered at REST login),
    created_at, updated_at.
+   (Note: encrypted Bullhorn credentials live in their own table — see #8 below.)
 
 2. agent_settings (tenant-scoped):
-   tenant_id UUID FK -> tenants, key TEXT, value JSONB, created_at, updated_at.
-   UNIQUE (tenant_id, key). Stores per-tenant TimeAnomalyConfig overrides.
+   tenant_id UUID FK -> tenants, agent_type TEXT NOT NULL,
+   setting_key TEXT NOT NULL, setting_value JSONB NOT NULL,
+   created_at, updated_at.
+   UNIQUE (tenant_id, agent_type, setting_key). Stores per-tenant
+   TimeAnomalyConfig overrides under agent_type='time_anomaly'.
 
-3. placements_cache (tenant-scoped):
-   id UUID PK, tenant_id UUID FK, bullhorn_placement_id TEXT NOT NULL,
+3. placements (tenant-scoped — local cache of Bullhorn ATS placements):
+   id UUID PK, tenant_id UUID FK, bullhorn_id TEXT NOT NULL,
    candidate_name TEXT, candidate_phone TEXT, candidate_email TEXT,
    recruiter_user_id TEXT, client_corporation_id TEXT,
    employment_type TEXT, status TEXT, date_begin DATE, date_end DATE,
    raw_payload JSONB, last_synced_at TIMESTAMPTZ,
    created_at, updated_at.
-   UNIQUE (tenant_id, bullhorn_placement_id).
+   UNIQUE (tenant_id, bullhorn_id).
 
-4. timesheets_cache (tenant-scoped):
-   id UUID PK, tenant_id UUID FK, placement_id UUID FK -> placements_cache,
-   period_end_date DATE NOT NULL, status TEXT, hours_reg NUMERIC, hours_ot NUMERIC,
-   hours_total NUMERIC, raw_payload JSONB, last_synced_at TIMESTAMPTZ,
+4. timesheets (tenant-scoped — local cache of Bullhorn Timesheet entity):
+   id UUID PK, tenant_id UUID FK, placement_id UUID FK -> placements,
+   bullhorn_id TEXT NOT NULL, week_ending DATE NOT NULL, status TEXT,
+   regular_hours NUMERIC(8,2), ot_hours NUMERIC(8,2), total_hours NUMERIC(8,2),
+   raw_payload JSONB, last_synced_at TIMESTAMPTZ,
    created_at, updated_at.
-   UNIQUE (tenant_id, placement_id, period_end_date).
+   UNIQUE (tenant_id, bullhorn_id).
 
 5. agent_alerts (tenant-scoped):
    id UUID PK, tenant_id UUID FK, placement_id UUID FK,
-   period_end_date DATE, alert_type TEXT NOT NULL (A1|A2|B|C_REG|C_OT|C_TOTAL|C_VARIANCE),
+   pay_period_start DATE NULL, pay_period_end DATE NOT NULL,
+   alert_type TEXT NOT NULL (A1|A2|B|C_REG|C_OT|C_TOTAL|C_VARIANCE),
    severity TEXT NOT NULL (LOW|MEDIUM|HIGH), state TEXT NOT NULL
    (NEW|QUEUED|AGENT_PROCESSING|WAITING_REPLY|HITL_PENDING|RESOLVED),
    resolution TEXT NULL (EMPLOYEE_CORRECTED|AGENT_AUTO_RESOLVED|MANUALLY_RESOLVED|
-   PERMANENT_EXCEPTION|CYCLE_EXCEPTION), opened_at, closed_at, created_at, updated_at.
-   UNIQUE (tenant_id, placement_id, period_end_date, alert_type) — idempotency key.
+   PERMANENT_EXCEPTION|CYCLE_EXCEPTION), opened_at, closed_at, resolved_at,
+   created_at, updated_at.
+   UNIQUE (tenant_id, placement_id, pay_period_end, alert_type) — idempotency key.
 
-6. agent_alert_events (tenant-scoped, append-only):
+6. agent_alert_events (tenant-scoped, append-only — DB trigger blocks UPDATE/DELETE):
    id UUID PK, tenant_id UUID FK, alert_id UUID FK -> agent_alerts,
-   node_name TEXT NOT NULL, event_type TEXT NOT NULL, actor TEXT (agent|<user_id>),
-   state_before TEXT, state_after TEXT, payload JSONB, created_at.
-   BEFORE UPDATE/DELETE trigger that raises an exception (append-only enforcement).
+   event_type TEXT NOT NULL (e.g. 'node.send_sms', 'node.confirm_intent'),
+   actor_type TEXT NOT NULL DEFAULT 'agent',
+   actor_id TEXT NOT NULL DEFAULT 'time_anomaly',
+   metadata JSONB NULL,
+   reversal_available BOOL NOT NULL DEFAULT false,
+   prior_state_snapshot JSONB NULL,
+   reverses_event_id UUID NULL FK -> agent_alert_events(id),
+   created_at TIMESTAMPTZ.
+   No updated_at — append-only enforced at DB level.
 
 7. exception_registry (tenant-scoped):
-   id UUID PK, tenant_id UUID FK, placement_id UUID FK NULL,
-   alert_type TEXT, scope TEXT (PERMANENT|CYCLE), period_end_date DATE NULL
+   id UUID PK, tenant_id UUID FK, agent_id TEXT, placement_id UUID FK NULL,
+   alert_type TEXT, entity_type TEXT, entity_id TEXT,
+   scope TEXT (PERMANENT|CYCLE), period_end_date DATE NULL
    (set for CYCLE), reason TEXT, approved_by TEXT, approved_at TIMESTAMPTZ,
    created_at, updated_at.
+   CHECK: (scope='PERMANENT' AND period_end_date IS NULL)
+       OR (scope='CYCLE'     AND period_end_date IS NOT NULL).
 
-8. sms_conversations (tenant-scoped):
-   id UUID PK, tenant_id UUID FK, alert_id UUID FK, phone_number TEXT,
-   conversation_state TEXT (AWAITING_INITIAL|AWAITING_END_DATE|AWAITING_END_REASON|
-   COMPLETED|TIMED_OUT), turns JSONB DEFAULT '[]'::jsonb, last_inbound_at,
-   last_outbound_at, created_at, updated_at.
+8. bullhorn_credentials (tenant-scoped, one row per tenant):
+   id UUID PK, tenant_id UUID FK UNIQUE,
+   encrypted_access_token TEXT NOT NULL,
+   encrypted_refresh_token TEXT NOT NULL,
+   token_expires_at TIMESTAMPTZ NOT NULL,
+   rest_url TEXT NOT NULL,
+   auth_code TEXT NULL,
+   created_at, updated_at.
+   Tokens encrypted via Fernet MultiFernet (KEK-versioned for rotation).
+
+DEFERRED TO PHASE 5:
+- sms_conversations — multi-turn conversation state for the "Not Active" branch.
+  Add at the start of Phase 5 as the first migration of that phase.
 
 For every tenant-scoped table:
 - tenant_id UUID NOT NULL with FK to tenants(id)
@@ -134,7 +167,7 @@ Build in this order:
    - src/agent/detectors/_helpers.py — has_open_alert_for_period(),
      has_active_suppression(), all reading from local DB only
    - src/agent/benchmarks.py — IBenchmarkProvider Protocol +
-     HistoricalAverageProvider implementation (queries timesheets_cache,
+     HistoricalAverageProvider implementation (queries timesheets,
      returns expected hours per placement based on N-week lookback,
      N from agent_settings)
 
@@ -189,6 +222,10 @@ After implementation, /run-tests unit must be all green.
 # PHASE 3 — LangGraph State Machine
 
 **Goal:** Wire the full Detect → Action → Wait → Escalate → Close flow with all nodes.
+
+> **Status: SHIPPED as 3a / 3b / 3c.** See `git log` commits `a01f18a` (3a: state, audit, timers — 28 tests), `3a52fc9` (3b: read/route/comms-stub nodes — 83 tests), `4890427` (3c: action+verify nodes, graph wiring, e2e — 317 tests total).
+>
+> **Phase 3c known issue (resolve in Phase 4):** `close_alert` reads `state["alert_state"]` verbatim from whatever the predecessor set. When the BH-write sub-chain reaches `close_alert`, that value is `"AGENT_PROCESSING"` (from the BH-write nodes), which is wrong — it should be one of the five terminal resolution values (`EMPLOYEE_CORRECTED`, `AGENT_AUTO_RESOLVED`, `MANUALLY_RESOLVED`, `PERMANENT_EXCEPTION`, `CYCLE_EXCEPTION`). Fix is a `set_resolution_state` node placed between `verify_write` and `close_alert` (and equivalently before any other terminal close path that doesn't already set the resolution state). Captured in CLAUDE.md "Phase 4 known issues".
 
 ## Claude Code prompt
 
@@ -274,17 +311,18 @@ After implementation, /run-tests must be green.
 
 # PHASE 4 — Bullhorn ATS Gateway (REST API only)
 
-**⚠️ Open dependency:** Cortney's answer on whether timesheet state is readable via BH1 ATS REST. Phase can start anyway — `get_placement_timesheets` becomes either a real call or a "fetch-from-cache" fallback.
+**Resolved 2026-05-01:** Timesheet IS a first-class BH1 ATS REST entity (Cortney + verified at <https://bullhorn.github.io/rest-api-docs/entityref.html#timesheet>). No more dual-mode fallback flag needed.
+
+**Still open (resolve in this phase):** REG / OT hours split. `Timesheet.hoursWorked` is total only — drill `GET /meta/TimesheetVersion` and `GET /meta/TimesheetEntry` to find where the breakdown lives.
 
 ## Claude Code prompt
 
 ```
 Phase 4 — Bullhorn ATS Gateway (REST API only).
 
-Read CLAUDE.md and .claude/agents/gateway-builder.md before starting. Use the
-gateway-builder sub-agent. Reference Bullhorn REST API docs at
-https://bullhorn.github.io/rest-api-docs/index.html and any docs in
-docs/bullhorn-api/.
+Read CLAUDE.md, .claude/agents/gateway-builder.md, and
+docs/bullhorn-api/README.md (the local API source of truth) before
+starting. Use the gateway-builder sub-agent.
 
 CRITICAL: ATS only. Do NOT write any code that touches BTE, mypeoplenet.com,
 bte.bullhornstaffing.com, Playwright, Selenium, or any browser automation.
@@ -293,36 +331,52 @@ BTE is HITL-only — those flows are handled by request_human_dnw nodes.
 Build:
 
 1. src/bullhorn/auth.py:
-   - OAuth 2.0 flow → BhRestToken
-   - Token cache per tenant_id with expiry tracking
-   - Refresh on 401
-   - Per-tenant credentials decrypted from tenants.bullhorn_creds_encrypted
-     using Fernet MultiFernet (current key + optional previous for rotation)
+   - OAuth 2.0 authorization-code → access/refresh token → REST login
+     → BhRestToken (3-step flow per docs/bullhorn-api/README.md §1)
+   - Token cache per tenant_id in memory, TTL = expires_in - 60s
+   - On 401: refresh access_token via grant_type=refresh_token, then re-do
+     the REST login step to get a fresh BhRestToken
+   - Per-tenant credentials read from the bullhorn_credentials table
+     (encrypted_access_token, encrypted_refresh_token, token_expires_at,
+     rest_url) and decrypted via Fernet MultiFernet (current key + optional
+     previous key for rotation)
+   - Cache the per-tenant restUrl returned by REST login — different
+     Bullhorn customers land on different cluster URLs
 
 2. src/bullhorn/crypto.py:
-   - encrypt_credentials(plain: dict) -> bytes
-   - decrypt_credentials(encrypted: bytes) -> dict
-   - Reads BULLHORN_CREDS_KEK from settings
+   - encrypt_credentials(plain: str) -> str
+   - decrypt_credentials(encrypted: str) -> str
+   - Reads BULLHORN_CREDS_KEK from settings (and optional
+     BULLHORN_CREDS_KEK_PREVIOUS for rotation)
+   - MultiFernet so a rotation can roll the KEK without re-encrypting
+     historical rows in one shot
 
 3. src/bullhorn/exceptions.py:
    - BullhornAuthError, BullhornNotFound, BullhornRateLimited,
      BullhornServerError, BullhornValidationError
 
 4. src/bullhorn/models.py — typed dataclasses:
-   - Placement, PlacementStatus enum, Note, BillableCharge, Timesheet
-     (all with the fields we actually use, not the full Bullhorn schema)
+   - Placement, PlacementStatus enum, Note, BillableCharge, Timesheet,
+     TimesheetVersion (all with the fields we actually use, not the full
+     Bullhorn schema). Match the field list in
+     docs/bullhorn-api/README.md §3 + §5.
 
 5. src/bullhorn/ats.py — async functions, all take tenant_id: UUID:
    - get_placement(tenant_id, placement_id) -> Placement
    - get_placement_timesheets(tenant_id, placement_id) -> list[Timesheet]
-     (if Bullhorn does not expose timesheets in BH1 ATS, this reads from
-     the local timesheets_cache and we add a separate sync mechanism later
-     — handle both modes via a config flag bullhorn_timesheets_via_api: bool)
+     using GET /query/Timesheet?where=placement.id=<id>&fields=...&orderBy=-endDate
+     (per docs/bullhorn-api/README.md §3.get_placement_timesheets)
    - update_placement_end_date(tenant_id, placement_id, end_date, dry_run=False) -> WriteResult
    - update_placement_status(tenant_id, placement_id, status, dry_run=False) -> WriteResult
-     (status: Completed | Terminated | Resigned)
+     (status: Completed | Terminated | Resigned — verify exact strings via
+     GET /options/PlacementStatusLookup or GET /meta/Placement)
    - add_placement_note(tenant_id, placement_id, body, recruiter_user_id=None, dry_run=False) -> WriteResult
+     (Note→Placement association may need a separate
+     PUT /entity/Note/<noteId>/placements/<placementId> call — verify via
+     GET /meta/Note before relying on inline `placements`)
    - set_charge_hold(tenant_id, billable_charge_id, reason, dry_run=False) -> WriteResult
+     (BillableCharge is not in public REST docs — discover field shape via
+     GET /meta/BillableCharge first)
    - release_charge_hold(tenant_id, billable_charge_id, dry_run=False) -> WriteResult
 
 6. Every write function:
@@ -331,11 +385,34 @@ Build:
    - Has a dry_run mode that logs intended payload and returns
      WriteResult(dry_run=True) without calling Bullhorn
 
-7. Tests in tests/unit/test_bullhorn_ats.py:
+7. Phase 4 metadata + open-question fetches (run ONCE in this phase, capture
+   findings in docs/bullhorn-api/README.md):
+   - GET /meta/TimesheetVersion and GET /meta/TimesheetEntry — find where
+     REG / OT hours split lives (currently only `hoursWorked` total is known)
+   - GET /meta/Placement — confirm exact PlacementStatus enum strings
+   - GET /meta/BillableCharge — confirm BillableCharge field shape
+   - GET /meta/Note — confirm Note→Placement association mechanism
+   Update docs/bullhorn-api/README.md with the findings.
+
+8. Add the set_resolution_state node (Phase 3c known issue — see
+   nodes-builder.md "PLANNED FOR PHASE 4"):
+   - src/agent/nodes/set_resolution_state.py
+   - Maps the path the alert took to one of EMPLOYEE_CORRECTED,
+     AGENT_AUTO_RESOLVED, MANUALLY_RESOLVED, PERMANENT_EXCEPTION,
+     CYCLE_EXCEPTION based on state. Writes that value onto
+     state["alert_state"].
+   - Wire into src/agent/graph.py: insert between verify_write and
+     close_alert on the BH-write sub-chain. Insert before close_alert on
+     any other terminal path that doesn't already set the resolution.
+   - Drop the TODO(Phase 4) marker in src/agent/nodes/close_alert.py once
+     this lands.
+
+9. Tests in tests/unit/test_bullhorn_ats.py:
    - Use respx to mock httpx
    - Cover: success, 401 → refresh + retry, 404, 429 (rate limit, with backoff),
      5xx (with retry up to 3), validation errors
    - One test per function
+   tests/unit/test_node_set_resolution_state.py covers the mapping rules.
 
 NEVER hit real Bullhorn from tests.
 
@@ -353,7 +430,11 @@ After implementation, /run-tests unit green and /review-diff APPROVED.
 
 - ✅ All 7 functions implemented
 - ✅ All have respx-mocked tests
-- ✅ Auth flow handles refresh-on-401
+- ✅ Auth flow handles refresh-on-401 (refresh access token + re-do REST login)
+- ✅ Per-tenant `bullhorn_credentials` row read + decrypted via Fernet MultiFernet
+- ✅ Per-tenant `restUrl` cached; tested with two tenants on different cluster URLs
+- ✅ `set_resolution_state` node added; close_alert TODO(Phase 4) removed; e2e tests now end with `state` set to a real resolution value, not `AGENT_PROCESSING`
+- ✅ Phase 4 metadata findings (TimesheetVersion / TimesheetEntry / Placement / BillableCharge / Note) recorded in `docs/bullhorn-api/README.md`
 - ✅ No code in `src/` references BTE URLs (`mypeoplenet.com`, `bte.bullhornstaffing.com`) — verify with grep
 - ✅ `/run-tests unit` green, `/review-diff` APPROVED
 
@@ -363,12 +444,27 @@ After implementation, /run-tests unit green and /review-diff APPROVED.
 
 **Goal:** Outbound SMS, inbound webhook, multi-turn conversation state for the "Not Active" branch, and the SLA-timer SQS worker.
 
+**Prerequisite (do this first as the opening migration of Phase 5):** Add the `sms_conversations` table — it was specced in Phase 1 but deferred. The table is required by `src/sms/conversation.py` below.
+
 ## Claude Code prompt
 
 ```
 Phase 5 — Twilio SMS + Conversation State + SLA Worker.
 
 Read CLAUDE.md. Build all of these:
+
+0. Add the sms_conversations table (Phase 1 carry-over):
+   - Migration 007 (or next sequential number): create the table.
+   - Schema:
+       id UUID PK, tenant_id UUID FK -> tenants, alert_id UUID FK -> agent_alerts,
+       phone_number TEXT, conversation_state TEXT
+       (AWAITING_INITIAL|AWAITING_END_DATE|AWAITING_END_REASON|COMPLETED|TIMED_OUT),
+       turns JSONB DEFAULT '[]'::jsonb, last_inbound_at TIMESTAMPTZ,
+       last_outbound_at TIMESTAMPTZ, created_at, updated_at.
+   - tenant_id NOT NULL, RLS enabled + forced, tenant_isolation policy,
+     index on (tenant_id, phone_number, conversation_state).
+   - SmsConversation ORM model in src/db/models.py.
+   - RLS isolation test in tests/integration/test_rls.py.
 
 1. src/sms/twilio_client.py:
    - send_sms(tenant_id, to_phone, body, *, alert_id) -> message_sid
@@ -600,7 +696,7 @@ Read CLAUDE.md. Build:
    - SMS sent (mocked Twilio captures the body)
    - Inbound webhook with reply "1"
    - BTE link SMS sent
-   - Mock confirmation that employee entered time (timesheets_cache row
+   - Mock confirmation that employee entered time (timesheets row
      status=Submitted)
    - Alert closes with resolution=EMPLOYEE_CORRECTED
 
