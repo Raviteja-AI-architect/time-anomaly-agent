@@ -12,6 +12,7 @@ from src.agent.nodes.route_branch import route_branch
 from src.agent.nodes.run_detectors import run_detectors
 from src.agent.nodes.send_recruiter_email import send_recruiter_email
 from src.agent.nodes.send_sms import send_sms
+from src.agent.nodes.set_resolution_state import set_resolution_state
 from src.agent.nodes.update_placement_end_date import update_placement_end_date
 from src.agent.nodes.update_placement_status import update_placement_status
 from src.agent.nodes.verify_write import verify_write
@@ -32,6 +33,7 @@ __all__ = [
     "run_detectors",
     "send_recruiter_email",
     "send_sms",
+    "set_resolution_state",
     "update_placement_end_date",
     "update_placement_status",
     "verify_write",

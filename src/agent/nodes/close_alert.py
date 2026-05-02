@@ -47,16 +47,6 @@ async def close_alert(state: TimeAnomalyAlertState) -> dict[str, Any]:
     """
     alert_id: UUID = state["alert_id"]
     tenant_id: UUID = state["tenant_id"]
-    # TODO(Phase 4): set_resolution_state node — currently reads
-    # state['alert_state'] verbatim from the caller. The BH-write sub-chain
-    # (confirm_intent → BH-write → verify_write → close_alert) arrives here
-    # with state['alert_state'] still equal to 'AGENT_PROCESSING', which is
-    # wrong. Phase 4 must insert a set_resolution_state node before
-    # close_alert that maps the path taken to one of:
-    #   {EMPLOYEE_CORRECTED, AGENT_AUTO_RESOLVED, MANUALLY_RESOLVED,
-    #    PERMANENT_EXCEPTION, CYCLE_EXCEPTION}.
-    # Tracking: docs/prompts.md Phase 4 §8, .claude/agents/nodes-builder.md
-    # "PLANNED FOR PHASE 4", CLAUDE.md "Phase 4 known issues".
     final_state: str = state["alert_state"]
 
     try:

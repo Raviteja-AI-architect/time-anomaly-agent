@@ -22,7 +22,7 @@ BH write sub-chain (entry: set state['pending_bh_action'], route to confirm_inte
     └─ error / unrecognised        → escalate_to_hitl_full → END
   verify_write → [_route_after_verify]
     ├─ error → escalate_to_hitl_full → END
-    └─ success → close_alert → END
+    └─ success → set_resolution_state → close_alert → END
 
 Standalone node (not on main flow):
   request_human_reverse_dnw → END
@@ -57,6 +57,7 @@ from src.agent.nodes import (
     run_detectors,
     send_recruiter_email,
     send_sms,
+    set_resolution_state,
     update_placement_end_date,
     update_placement_status,
     verify_write,
@@ -103,10 +104,10 @@ def _route_bh_action(state: TimeAnomalyAlertState) -> str:
 
 
 def _route_after_verify(state: TimeAnomalyAlertState) -> str:
-    """Route to close_alert on success, escalate to HITL on error."""
+    """Route to set_resolution_state on success, escalate to HITL on error."""
     if state.get("error_message"):
         return "escalate_to_hitl_full"
-    return "close_alert"
+    return "set_resolution_state"
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +146,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> "CompiledSta
     # BH write sub-chain
     g.add_node("confirm_intent", confirm_intent)
     g.add_node("verify_write", verify_write)
+    g.add_node("set_resolution_state", set_resolution_state)
     g.add_node("apply_charge_hold", apply_charge_hold)
     g.add_node("release_charge_hold", release_charge_hold)
     g.add_node("update_placement_end_date", update_placement_end_date)
@@ -209,9 +211,11 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> "CompiledSta
         "verify_write",
         _route_after_verify,
         {
-            "close_alert": "close_alert",
+            "set_resolution_state": "set_resolution_state",
             "escalate_to_hitl_full": "escalate_to_hitl_full",
         },
     )
+
+    g.add_edge("set_resolution_state", "close_alert")
 
     return g.compile(checkpointer=checkpointer)
