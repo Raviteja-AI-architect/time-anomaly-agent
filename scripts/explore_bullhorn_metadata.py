@@ -44,39 +44,52 @@ ENTITIES = [
 
 
 async def _oauth_login(client: httpx.AsyncClient) -> tuple[str, str]:
-    """Run the 3-step Bullhorn OAuth flow. Returns (bh_rest_token, rest_url)."""
-    # Step 1: authorize → auth code
-    r1 = await client.get(
-        settings.BULLHORN_AUTH_URL,
-        params={
-            "client_id": settings.BULLHORN_CLIENT_ID,
-            "response_type": "code",
-            "username": settings.BULLHORN_API_USER,
-            "password": settings.BULLHORN_API_PASSWORD,
-            "action": "Login",
-        },
-    )
-    location = r1.headers.get("Location", "")
-    if not location:
-        print(f"[ERROR] Step 1 authorize failed — status {r1.status_code}")
-        print(r1.text[:400])
-        sys.exit(1)
-    code = parse_qs(urlparse(location).query).get("code", [None])[0]
+    """Run the 3-step Bullhorn OAuth flow. Returns (bh_rest_token, rest_url).
+
+    Bullhorn's authorize endpoint load-balances to a regional cluster
+    (e.g. auth-west9) before issuing the code redirect.  We must follow
+    all intermediate redirects and extract the code from the *final* URL.
+    """
+    # Step 1: authorize → follow all redirects → grab code from final URL.
+    # Use a dedicated client that follows redirects so the regional hop is
+    # transparent; the final redirect contains ?code=<value>.
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as auth_client:
+        r1 = await auth_client.get(
+            settings.BULLHORN_AUTH_URL,
+            params={
+                "client_id": settings.BULLHORN_CLIENT_ID,
+                "response_type": "code",
+                "username": settings.BULLHORN_API_USER,
+                "password": settings.BULLHORN_API_PASSWORD,
+                "action": "Login",
+            },
+        )
+    # After following all redirects the final URL carries the code.
+    final_url = str(r1.url)
+    code = parse_qs(urlparse(final_url).query).get("code", [None])[0]
     if not code:
-        print(f"[ERROR] No 'code' in redirect Location: {location}")
+        # Fallback: check Location header on the last response.
+        location = r1.headers.get("Location", "")
+        code = parse_qs(urlparse(location).query).get("code", [None])[0]
+    if not code:
+        print(f"[ERROR] No 'code' found after authorize redirect chain.")
+        print(f"  Final URL : {final_url}")
+        print(f"  Status    : {r1.status_code}")
+        print(f"  Headers   : {dict(r1.headers)}")
         sys.exit(1)
     print(f"[auth] Step 1 OK — got auth code")
 
-    # Step 2: exchange code for access token
-    r2 = await client.post(
-        settings.BULLHORN_TOKEN_URL,
-        params={
-            "grant_type": "authorization_code",
-            "code": code,
-            "client_id": settings.BULLHORN_CLIENT_ID,
-            "client_secret": settings.BULLHORN_CLIENT_SECRET,
-        },
-    )
+    # Step 2: exchange code for access token (also may redirect regionally).
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as tok_client:
+        r2 = await tok_client.post(
+            settings.BULLHORN_TOKEN_URL,
+            params={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": settings.BULLHORN_CLIENT_ID,
+                "client_secret": settings.BULLHORN_CLIENT_SECRET,
+            },
+        )
     if r2.status_code != 200:
         print(f"[ERROR] Step 2 token exchange failed — {r2.status_code}: {r2.text[:400]}")
         sys.exit(1)
@@ -84,11 +97,12 @@ async def _oauth_login(client: httpx.AsyncClient) -> tuple[str, str]:
     access_token = token_data["access_token"]
     print(f"[auth] Step 2 OK — access_token obtained (expires_in={token_data.get('expires_in')}s)")
 
-    # Step 3: REST login → BhRestToken + restUrl
-    r3 = await client.get(
-        settings.BULLHORN_REST_LOGIN_URL,
-        params={"version": "*", "access_token": access_token},
-    )
+    # Step 3: REST login → BhRestToken + restUrl (also may redirect regionally).
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as rest_client:
+        r3 = await rest_client.get(
+            settings.BULLHORN_REST_LOGIN_URL,
+            params={"version": "*", "access_token": access_token},
+        )
     if r3.status_code != 200:
         print(f"[ERROR] Step 3 REST login failed — {r3.status_code}: {r3.text[:400]}")
         sys.exit(1)
