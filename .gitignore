@@ -17,5 +17,6 @@ dist/
 build/
 docs/bullhorn-api/*.pdf
 docs/bullhorn-api/*.zip
+docs/bullhorn-api/metadata-snapshots/
 node_modules/
 .DS_Store
