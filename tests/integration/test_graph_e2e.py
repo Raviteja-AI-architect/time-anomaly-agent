@@ -391,9 +391,14 @@ async def test_bh_write_chain_add_placement_note():
     from src.agent.graph import _route_bh_action, _route_after_verify
 
     g = StateGraph(TimeAnomalyAlertState)
+    mock_set_resolution = AsyncMock(
+        return_value={"alert_state": "AGENT_AUTO_RESOLVED", "current_node": "set_resolution_state", "error_message": None}
+    )
+
     g.add_node("confirm_intent", _confirm_intent_ok)
     g.add_node("add_placement_note", mock_add_note)
     g.add_node("verify_write", _verify_write_ok)
+    g.add_node("set_resolution_state", mock_set_resolution)
     g.add_node("close_alert", mock_close)
     g.add_node("escalate_to_hitl_full", _escalate_ok)
 
@@ -414,8 +419,9 @@ async def test_bh_write_chain_add_placement_note():
     g.add_conditional_edges(
         "verify_write",
         _route_after_verify,
-        {"close_alert": "close_alert", "escalate_to_hitl_full": "escalate_to_hitl_full"},
+        {"set_resolution_state": "set_resolution_state", "escalate_to_hitl_full": "escalate_to_hitl_full"},
     )
+    g.add_edge("set_resolution_state", "close_alert")
     g.add_edge("close_alert", END)
     g.add_edge("escalate_to_hitl_full", END)
 

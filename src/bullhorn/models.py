@@ -25,12 +25,20 @@ from enum import StrEnum
 
 
 class PlacementStatus(StrEnum):
-    Active = "Active"
+    """Confirmed via GET /meta/Placement against sandbox (Phase 4d, 2026-05-02).
+
+    Values are the literal strings Bullhorn accepts in Placement.status.
+    Source: Placement.status field options in meta_Placement.json snapshot.
+    """
+
+    Submitted = "Submitted"
+    Approved = "Approved"
+    Placed = "Placed"
+    Rejected = "Rejected"
+    Resubmitted = "Resubmitted"
     Completed = "Completed"
     Terminated = "Terminated"
-    Resigned = "Resigned"
-    # NOTE: exact strings TBD — will be verified via GET /meta/Placement in Phase 4d
-    # and updated if sandbox returns different values
+    Archive = "Archive"
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +101,32 @@ class Timesheet:
     date_last_modified: datetime
     last_timesheet_version_id: int | None
     external_id: str | None
+
+
+@dataclass(frozen=True)
+class TimesheetEntry:
+    """One line item on a Timesheet — earn code + hours (quantity).
+
+    Confirmed via GET /meta/TimesheetEntry against sandbox (Phase 4d, 2026-05-02).
+
+    REG / OT split: sum `quantity` grouped by `earn_code_label` across all
+    TimesheetEntry rows for a given timesheet_id.  Common earn_code_label values
+    are "REG", "OT", "DT" (double-time) — but the exact set is tenant-configured
+    in Bullhorn BTE and must be treated as opaque strings by this gateway.
+
+    Usage: GET /query/TimesheetEntry?where=timesheet.id={id}&fields=id,earnCode,quantity,...
+    """
+
+    id: int
+    timesheet_id: int
+    earn_code_label: str | None  # e.g. "REG", "OT" — from earnCode.label
+    quantity: Decimal  # hours for this entry
+    timesheet_day: date | None  # date this entry applies to
+    started_at: datetime | None
+    ended_at: datetime | None
+    bill_rate: Decimal | None
+    pay_rate: Decimal | None
+    approval_status: str | None  # timesheetEntryApprovalStatusLookup.label
 
 
 @dataclass(frozen=True)

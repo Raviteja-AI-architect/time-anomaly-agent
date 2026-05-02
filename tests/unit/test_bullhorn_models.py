@@ -66,7 +66,7 @@ def _make_placement(**kwargs):
 
     defaults = dict(
         id=123,
-        status="Active",
+        status="Placed",
         date_begin=date(2025, 1, 6),
         date_end=date(2025, 12, 31),
         employment_type="Contract",
@@ -196,7 +196,7 @@ def test_placement_is_importable() -> None:
 def test_placement_fields_are_set() -> None:
     p = _make_placement()
     assert p.id == 123
-    assert p.status == "Active"
+    assert p.status == "Placed"
     assert p.date_begin == date(2025, 1, 6)
     assert p.date_end == date(2025, 12, 31)
     assert p.employment_type == "Contract"
@@ -378,13 +378,21 @@ def test_placement_status_is_importable() -> None:
     from src.bullhorn.models import PlacementStatus  # noqa: F401
 
 
-def test_placement_status_has_active_member() -> None:
+def test_placement_status_has_placed_member() -> None:
+    """'Active' is NOT a valid Bullhorn status — confirmed via GET /meta/Placement (Phase 4d).
+    The live enum is: Submitted, Approved, Placed, Rejected, Resubmitted, Completed, Terminated, Archive.
+    """
     from src.bullhorn.models import PlacementStatus
 
-    assert hasattr(PlacementStatus, "Active"), "PlacementStatus must have an 'Active' member"
-    assert PlacementStatus.Active == "Active", (
-        f"PlacementStatus.Active must equal 'Active', got {PlacementStatus.Active!r}"
-    )
+    assert hasattr(PlacementStatus, "Placed"), "PlacementStatus must have a 'Placed' member"
+    assert PlacementStatus.Placed == "Placed"
+
+
+def test_placement_status_has_submitted_member() -> None:
+    from src.bullhorn.models import PlacementStatus
+
+    assert hasattr(PlacementStatus, "Submitted")
+    assert PlacementStatus.Submitted == "Submitted"
 
 
 def test_placement_status_has_completed_member() -> None:
@@ -401,20 +409,21 @@ def test_placement_status_has_terminated_member() -> None:
     assert PlacementStatus.Terminated == "Terminated"
 
 
-def test_placement_status_has_resigned_member() -> None:
+def test_placement_status_has_archive_member() -> None:
+    """'Resigned' is NOT in the sandbox enum; 'Archive' is the soft-delete equivalent."""
     from src.bullhorn.models import PlacementStatus
 
-    assert hasattr(PlacementStatus, "Resigned")
-    assert PlacementStatus.Resigned == "Resigned"
+    assert hasattr(PlacementStatus, "Archive")
+    assert PlacementStatus.Archive == "Archive"
 
 
 def test_placement_status_is_str_enum() -> None:
     """PlacementStatus must be a StrEnum so its values compare equal to plain strings."""
     from src.bullhorn.models import PlacementStatus
 
-    assert isinstance(PlacementStatus.Active, str), (
+    assert isinstance(PlacementStatus.Placed, str), (
         "PlacementStatus members must be str instances (StrEnum)"
     )
     # Must work in a string context without calling .value
-    assert PlacementStatus.Active == "Active"
+    assert PlacementStatus.Placed == "Placed"
     assert PlacementStatus.Completed == "Completed"
