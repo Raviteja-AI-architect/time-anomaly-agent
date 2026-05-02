@@ -19,6 +19,7 @@ Logging:
 from __future__ import annotations
 
 import logging
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
@@ -39,6 +40,7 @@ from src.bullhorn.models import (
     ClientCorporation,
     Placement,
     Timesheet,
+    WriteResult,
     _parse_date,
     _parse_datetime,
     _parse_decimal,
@@ -261,3 +263,516 @@ async def get_placement_timesheets(
         )
         for row in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Write functions (Phase 4c)
+# ---------------------------------------------------------------------------
+
+
+async def update_placement_end_date(
+    tenant_id: UUID,
+    placement_id: int,
+    end_date: date,
+    db: AsyncSession,
+    *,
+    dry_run: bool = False,
+) -> WriteResult:
+    """Update the dateEnd field on a Placement.
+
+    Args:
+        tenant_id:    Tenant UUID — used to look up credentials.
+        placement_id: Bullhorn Placement.id integer.
+        end_date:     New end date to write.
+        db:           Async DB session.
+        dry_run:      When True, log the intended action but make no HTTP calls.
+
+    Returns:
+        WriteResult with entity_type="Placement", change_type="UPDATE".
+
+    Raises:
+        BullhornNotFound:    HTTP 404.
+        BullhornAuthError:   HTTP 401.
+        BullhornServerError: HTTP 5xx.
+    """
+    if dry_run:
+        _log.info(
+            "dry_run: would POST /entity/Placement/%d with %s",
+            placement_id,
+            {"dateEnd": end_date.isoformat()},
+        )
+        return WriteResult(
+            entity_type="Placement",
+            entity_id=placement_id,
+            change_type="UPDATE",
+            dry_run=True,
+        )
+
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/Placement/{placement_id}"
+
+    _log.debug("POST %s dateEnd=%s (BhRestToken omitted)", url, end_date.isoformat())
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            url,
+            params={"BhRestToken": session.bh_rest_token},
+            json={"dateEnd": end_date.isoformat()},
+        )
+
+    _log.debug("POST %s → %s", url, response.status_code)
+    _raise_for_status(response, f"Placement {placement_id}")
+
+    body = response.json()
+    return WriteResult(
+        entity_type=body["changedEntityType"],
+        entity_id=body["changedEntityId"],
+        change_type=body["changeType"],
+        dry_run=False,
+    )
+
+
+async def update_placement_status(
+    tenant_id: UUID,
+    placement_id: int,
+    status: str,
+    db: AsyncSession,
+    *,
+    dry_run: bool = False,
+) -> WriteResult:
+    """Update the status field on a Placement.
+
+    Args:
+        tenant_id:    Tenant UUID — used to look up credentials.
+        placement_id: Bullhorn Placement.id integer.
+        status:       New status string (e.g. "Completed", "Terminated", "Resigned").
+                      Verify exact strings via GET /meta/Placement or
+                      GET /options/PlacementStatusLookup — may be tenant-customized.
+        db:           Async DB session.
+        dry_run:      When True, log the intended action but make no HTTP calls.
+
+    Returns:
+        WriteResult with entity_type="Placement", change_type="UPDATE".
+
+    Raises:
+        BullhornNotFound:    HTTP 404.
+        BullhornAuthError:   HTTP 401.
+        BullhornServerError: HTTP 5xx.
+    """
+    if dry_run:
+        _log.info(
+            "dry_run: would POST /entity/Placement/%d with %s",
+            placement_id,
+            {"status": status},
+        )
+        return WriteResult(
+            entity_type="Placement",
+            entity_id=placement_id,
+            change_type="UPDATE",
+            dry_run=True,
+        )
+
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/Placement/{placement_id}"
+
+    _log.debug("POST %s status=%s (BhRestToken omitted)", url, status)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            url,
+            params={"BhRestToken": session.bh_rest_token},
+            json={"status": status},
+        )
+
+    _log.debug("POST %s → %s", url, response.status_code)
+    _raise_for_status(response, f"Placement {placement_id}")
+
+    body = response.json()
+    return WriteResult(
+        entity_type=body["changedEntityType"],
+        entity_id=body["changedEntityId"],
+        change_type=body["changeType"],
+        dry_run=False,
+    )
+
+
+async def add_placement_note(
+    tenant_id: UUID,
+    placement_id: int,
+    body: str,
+    db: AsyncSession,
+    *,
+    recruiter_user_id: int | None = None,
+    dry_run: bool = False,
+) -> WriteResult:
+    """Create a Note linked to a Placement.
+
+    The Note is created via a single PUT /entity/Note with the placement
+    association embedded in the body as `placements: [{id: <placement_id>}]`.
+
+    Args:
+        tenant_id:          Tenant UUID — used to look up credentials.
+        placement_id:       Bullhorn Placement.id to associate the note with.
+        body:               Note text (maps to Bullhorn `comments` field).
+        db:                 Async DB session.
+        recruiter_user_id:  Optional Bullhorn CorporateUser.id — populates
+                            `personReference` in the Note body. Omitted when None.
+        dry_run:            When True, log the intended action but make no HTTP calls.
+
+    Returns:
+        WriteResult with entity_type="Note", change_type="INSERT".
+
+    Raises:
+        BullhornNotFound:    HTTP 404.
+        BullhornAuthError:   HTTP 401.
+        BullhornServerError: HTTP 5xx.
+    """
+    payload: dict[str, object] = {
+        "comments": body,
+        "action": "Note",
+        "isDeleted": False,
+        "placements": [{"id": placement_id}],
+    }
+    if recruiter_user_id is not None:
+        payload["personReference"] = {"id": recruiter_user_id}
+
+    if dry_run:
+        _log.info(
+            "dry_run: would PUT /entity/Note with %s",
+            payload,
+        )
+        return WriteResult(
+            entity_type="Note",
+            entity_id=placement_id,
+            change_type="INSERT",
+            dry_run=True,
+        )
+
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/Note"
+
+    _log.debug("PUT %s placement_id=%d (BhRestToken omitted)", url, placement_id)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.put(
+            url,
+            params={"BhRestToken": session.bh_rest_token},
+            json=payload,
+        )
+
+    _log.debug("PUT %s → %s", url, response.status_code)
+    _raise_for_status(response, f"Note for placement {placement_id}")
+
+    resp_body = response.json()
+    return WriteResult(
+        entity_type=resp_body["changedEntityType"],
+        entity_id=resp_body["changedEntityId"],
+        change_type=resp_body["changeType"],
+        dry_run=False,
+    )
+
+
+async def set_charge_hold(
+    tenant_id: UUID,
+    billable_charge_id: int,
+    reason: str,
+    db: AsyncSession,
+    *,
+    dry_run: bool = False,
+) -> WriteResult:
+    """Place a BillableCharge on hold.
+
+    Sets `status="Hold"` and writes the reason string into `comments`.
+
+    Note: BillableCharge is not in the public REST docs. Exact field names
+    were confirmed via GET /meta/BillableCharge during Phase 4. If the sandbox
+    returns different field names update both this function and
+    docs/bullhorn-api/README.md.
+
+    Args:
+        tenant_id:           Tenant UUID — used to look up credentials.
+        billable_charge_id:  Bullhorn BillableCharge.id integer.
+        reason:              Human-readable reason text stored in `comments`.
+        db:                  Async DB session.
+        dry_run:             When True, log the intended action but make no HTTP calls.
+
+    Returns:
+        WriteResult with entity_type="BillableCharge", change_type="UPDATE".
+
+    Raises:
+        BullhornNotFound:    HTTP 404.
+        BullhornAuthError:   HTTP 401.
+        BullhornServerError: HTTP 5xx.
+    """
+    if dry_run:
+        _log.info(
+            "dry_run: would POST /entity/BillableCharge/%d with %s",
+            billable_charge_id,
+            {"status": "Hold", "comments": reason},
+        )
+        return WriteResult(
+            entity_type="BillableCharge",
+            entity_id=billable_charge_id,
+            change_type="UPDATE",
+            dry_run=True,
+        )
+
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/BillableCharge/{billable_charge_id}"
+
+    _log.debug("POST %s status=Hold (BhRestToken omitted)", url)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            url,
+            params={"BhRestToken": session.bh_rest_token},
+            json={"status": "Hold", "comments": reason},
+        )
+
+    _log.debug("POST %s → %s", url, response.status_code)
+    _raise_for_status(response, f"BillableCharge {billable_charge_id}")
+
+    body = response.json()
+    return WriteResult(
+        entity_type=body["changedEntityType"],
+        entity_id=body["changedEntityId"],
+        change_type=body["changeType"],
+        dry_run=False,
+    )
+
+
+async def release_charge_hold(
+    tenant_id: UUID,
+    billable_charge_id: int,
+    db: AsyncSession,
+    *,
+    dry_run: bool = False,
+) -> WriteResult:
+    """Release a BillableCharge from hold by setting status back to Active.
+
+    Args:
+        tenant_id:           Tenant UUID — used to look up credentials.
+        billable_charge_id:  Bullhorn BillableCharge.id integer.
+        db:                  Async DB session.
+        dry_run:             When True, log the intended action but make no HTTP calls.
+
+    Returns:
+        WriteResult with entity_type="BillableCharge", change_type="UPDATE".
+
+    Raises:
+        BullhornNotFound:    HTTP 404.
+        BullhornAuthError:   HTTP 401.
+        BullhornServerError: HTTP 5xx.
+    """
+    if dry_run:
+        _log.info(
+            "dry_run: would POST /entity/BillableCharge/%d with %s",
+            billable_charge_id,
+            {"status": "Active"},
+        )
+        return WriteResult(
+            entity_type="BillableCharge",
+            entity_id=billable_charge_id,
+            change_type="UPDATE",
+            dry_run=True,
+        )
+
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/BillableCharge/{billable_charge_id}"
+
+    _log.debug("POST %s status=Active (BhRestToken omitted)", url)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            url,
+            params={"BhRestToken": session.bh_rest_token},
+            json={"status": "Active"},
+        )
+
+    _log.debug("POST %s → %s", url, response.status_code)
+    _raise_for_status(response, f"BillableCharge {billable_charge_id}")
+
+    body = response.json()
+    return WriteResult(
+        entity_type=body["changedEntityType"],
+        entity_id=body["changedEntityId"],
+        change_type=body["changeType"],
+        dry_run=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Verify (read-back) functions (Phase 4c)
+# ---------------------------------------------------------------------------
+
+
+async def verify_placement_end_date(
+    tenant_id: UUID,
+    placement_id: int,
+    expected_date: date,
+    db: AsyncSession,
+) -> bool:
+    """Confirm the Placement's dateEnd matches expected_date.
+
+    Calls get_placement internally — does not perform any write.
+
+    Args:
+        tenant_id:     Tenant UUID.
+        placement_id:  Bullhorn Placement.id integer.
+        expected_date: The date that must appear on the Placement row.
+        db:            Async DB session.
+
+    Returns:
+        True if Placement.date_end == expected_date, False otherwise.
+    """
+    placement = await get_placement(tenant_id, placement_id, db)
+    return placement.date_end == expected_date
+
+
+async def verify_placement_status(
+    tenant_id: UUID,
+    placement_id: int,
+    expected_status: str,
+    db: AsyncSession,
+) -> bool:
+    """Confirm the Placement's status matches expected_status.
+
+    Calls get_placement internally — does not perform any write.
+
+    Args:
+        tenant_id:       Tenant UUID.
+        placement_id:    Bullhorn Placement.id integer.
+        expected_status: The status string that must appear on the Placement row.
+        db:              Async DB session.
+
+    Returns:
+        True if Placement.status == expected_status, False otherwise.
+    """
+    placement = await get_placement(tenant_id, placement_id, db)
+    return placement.status == expected_status
+
+
+async def verify_placement_note_exists(
+    tenant_id: UUID,
+    placement_id: int,
+    note_id: int,
+    db: AsyncSession,
+) -> bool:
+    """Confirm a Note exists and is linked to the given Placement.
+
+    Fetches GET /entity/Note/<note_id>?fields=id,placements(id) and checks
+    that placement_id appears in the returned placements collection.
+
+    Args:
+        tenant_id:    Tenant UUID.
+        placement_id: Bullhorn Placement.id that must be in the note's placements.
+        note_id:      Bullhorn Note.id to verify.
+        db:           Async DB session.
+
+    Returns:
+        True if the Note lists placement_id in its placements, False otherwise.
+
+    Raises:
+        BullhornNotFound:  HTTP 404 — note does not exist.
+        BullhornAuthError: HTTP 401.
+    """
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/Note/{note_id}"
+
+    _log.debug("GET %s fields=id,placements(id) (BhRestToken omitted)", url)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.get(
+            url,
+            params={
+                "fields": "id,placements(id)",
+                "BhRestToken": session.bh_rest_token,
+            },
+        )
+
+    _log.debug("GET %s → %s", url, response.status_code)
+    _raise_for_status(response, f"Note {note_id}")
+
+    data = response.json()["data"]
+    linked_ids = {row["id"] for row in data.get("placements", {}).get("data", [])}
+    return placement_id in linked_ids
+
+
+async def verify_charge_hold(
+    tenant_id: UUID,
+    billable_charge_id: int,
+    db: AsyncSession,
+) -> bool:
+    """Confirm a BillableCharge is on hold (status == "Hold").
+
+    Args:
+        tenant_id:           Tenant UUID.
+        billable_charge_id:  Bullhorn BillableCharge.id integer.
+        db:                  Async DB session.
+
+    Returns:
+        True if status == "Hold", False otherwise.
+
+    Raises:
+        BullhornNotFound:  HTTP 404.
+        BullhornAuthError: HTTP 401.
+    """
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/BillableCharge/{billable_charge_id}"
+
+    _log.debug("GET %s fields=id,status,comments (BhRestToken omitted)", url)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.get(
+            url,
+            params={
+                "fields": "id,status,comments",
+                "BhRestToken": session.bh_rest_token,
+            },
+        )
+
+    _log.debug("GET %s → %s", url, response.status_code)
+    _raise_for_status(response, f"BillableCharge {billable_charge_id}")
+
+    data = response.json()["data"]
+    return data.get("status") == "Hold"
+
+
+async def verify_charge_released(
+    tenant_id: UUID,
+    billable_charge_id: int,
+    db: AsyncSession,
+) -> bool:
+    """Confirm a BillableCharge hold has been released (status != "Hold").
+
+    Args:
+        tenant_id:           Tenant UUID.
+        billable_charge_id:  Bullhorn BillableCharge.id integer.
+        db:                  Async DB session.
+
+    Returns:
+        True if status != "Hold", False if status is still "Hold".
+
+    Raises:
+        BullhornNotFound:  HTTP 404.
+        BullhornAuthError: HTTP 401.
+    """
+    session = await get_bh_session(tenant_id, db)
+    url = f"{session.rest_url}/entity/BillableCharge/{billable_charge_id}"
+
+    _log.debug("GET %s fields=id,status,comments (BhRestToken omitted)", url)
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.get(
+            url,
+            params={
+                "fields": "id,status,comments",
+                "BhRestToken": session.bh_rest_token,
+            },
+        )
+
+    _log.debug("GET %s → %s", url, response.status_code)
+    _raise_for_status(response, f"BillableCharge {billable_charge_id}")
+
+    data = response.json()["data"]
+    return data.get("status") != "Hold"
