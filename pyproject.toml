@@ -20,6 +20,8 @@ dependencies = [
     "structlog>=24.4",
     "twilio>=9.3",
     "resend>=2.5",
+    "PyJWT>=2.8",
+    "passlib[bcrypt]>=1.7",
 ]
 
 [project.optional-dependencies]

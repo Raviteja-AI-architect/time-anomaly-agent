@@ -15,6 +15,14 @@ AdminSessionLocal = async_sessionmaker(_AdminEngine, expire_on_commit=False)
 
 
 @asynccontextmanager
+async def get_admin_session() -> AsyncGenerator[AsyncSession, None]:
+    """Admin session — bypasses RLS for platform-level operations (e.g. user auth lookup)."""
+    async with AdminSessionLocal() as session:
+        async with session.begin():
+            yield session
+
+
+@asynccontextmanager
 async def get_tenant_session(tenant_id: UUID) -> AsyncGenerator[AsyncSession, None]:
     """Yield an async session with RLS app.tenant_id set for the transaction."""
     if tenant_id is None:

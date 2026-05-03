@@ -31,5 +31,10 @@ class Settings(BaseSettings):
     SLA_TIMER_QUEUE_URL: str = "http://localhost:4566/000000000000/sla-timer"
     AWS_ENDPOINT_URL: str = ""  # override for localstack; empty = real AWS
 
+    # HITL Dashboard JWT
+    JWT_SECRET: str = ""  # required in non-local envs; empty string disables dashboard login
+    JWT_ALGORITHM: str = "HS256"
+    JWT_EXPIRE_MINUTES: int = 480  # 8 hours
+
 
 settings = Settings()

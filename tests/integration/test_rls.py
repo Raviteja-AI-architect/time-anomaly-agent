@@ -621,6 +621,63 @@ async def test_sms_conversations_rls_isolation() -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Migration 009 — dashboard_users (RLS)
+# ---------------------------------------------------------------------------
+
+
+async def test_dashboard_users_rls_isolation() -> None:
+    """Tenant A cannot see Tenant B's dashboard_users via the app role."""
+    tenant_a = _uuid()
+    tenant_b = _uuid()
+    user_a = _uuid()
+    user_b = _uuid()
+
+    async with admin_session() as sess:
+        for tid, slug in [
+            (tenant_a, f"du-a-{tenant_a}"),
+            (tenant_b, f"du-b-{tenant_b}"),
+        ]:
+            await sess.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+                {"id": str(tid), "name": "DU Tenant", "slug": slug},
+            )
+        for uid, tid, email in [
+            (user_a, tenant_a, f"a-{user_a}@example.com"),
+            (user_b, tenant_b, f"b-{user_b}@example.com"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO dashboard_users"
+                    " (id, tenant_id, email, hashed_password, role)"
+                    " VALUES (:id, :tid, :email, :pw, :role)"
+                ),
+                {
+                    "id": str(uid),
+                    "tid": str(tid),
+                    "email": email,
+                    "pw": "$pbkdf2-sha256$...",
+                    "role": "viewer",
+                },
+            )
+
+    async with app_session(tenant_a) as sess:
+        row = await sess.execute(
+            text("SELECT id FROM dashboard_users WHERE id = :id"), {"id": str(user_b)}
+        )
+        assert row.fetchone() is None, "Tenant A must not see Tenant B's dashboard users"
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM dashboard_users WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :a OR id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+
+
 TENANT_SCOPED_TABLES = (
     "placements",
     "timesheets",
@@ -630,6 +687,7 @@ TENANT_SCOPED_TABLES = (
     "agent_settings",
     "bullhorn_credentials",
     "sms_conversations",
+    "dashboard_users",
 )
 
 

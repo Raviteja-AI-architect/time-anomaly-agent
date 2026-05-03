@@ -368,6 +368,37 @@ class SmsConversation(Base):
     )
 
 
+# ---------------------------------------------------------------------------
+# Migration 009 — dashboard_users (RLS, one per tenant+email pair)
+# ---------------------------------------------------------------------------
+
+
+class DashboardUser(Base):
+    __tablename__ = "dashboard_users"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_dashboard_users_tenant_email"),
+        Index("idx_dashboard_users_tenant_email", "tenant_id", "email"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    hashed_password: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, server_default="viewer", nullable=False)
+    full_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 __all__ = [
     "Base",
     "Tenant",
@@ -379,4 +410,5 @@ __all__ = [
     "AgentSetting",
     "BullhornCredentials",
     "SmsConversation",
+    "DashboardUser",
 ]
