@@ -34,6 +34,7 @@ class TimeAnomalyAlertState(TypedDict, total=False):
     detected_alert_ids: list[str]   # UUID strings of newly created agent_alerts rows
 
     # ------------------------------------------------------------------- SMS
+    phone_number: str | None            # E.164 employee phone; populated before send_sms
     sms_conversation_id: str | None
     outbound_sms_body: str | None
     inbound_sms_body: str | None

@@ -21,7 +21,12 @@ import boto3
 _DEFAULT_QUEUE_URL = "http://localhost:4566/000000000000/sla-timer"
 
 
-async def schedule_sla_timer(alert_id: UUID, fire_at: datetime) -> None:
+async def schedule_sla_timer(
+    alert_id: UUID,
+    fire_at: datetime,
+    *,
+    tenant_id: UUID,
+) -> None:
     """Enqueue a deferred SLA event for *alert_id* that fires at *fire_at*.
 
     The queue URL is read from the ``SLA_TIMER_QUEUE_URL`` environment variable
@@ -32,13 +37,17 @@ async def schedule_sla_timer(alert_id: UUID, fire_at: datetime) -> None:
     thread-pool executor so the event loop is never blocked.
 
     Args:
-        alert_id: Primary key of the ``time_anomaly_alerts`` row.
-        fire_at:  UTC datetime at which the SLA should fire.
+        alert_id:  Primary key of the ``agent_alerts`` row.
+        fire_at:   UTC datetime at which the SLA should fire.
+        tenant_id: Owning tenant UUID.  Included in the message so the worker
+                   can open a correctly-scoped RLS session without a cross-tenant
+                   admin lookup.
     """
     queue_url: str = os.getenv("SLA_TIMER_QUEUE_URL", _DEFAULT_QUEUE_URL)
     message_body: str = json.dumps(
         {
             "alert_id": str(alert_id),
+            "tenant_id": str(tenant_id),
             "fire_at": fire_at.isoformat(),
         }
     )

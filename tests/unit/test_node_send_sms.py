@@ -1,42 +1,60 @@
 """Unit tests for src/agent/nodes/send_sms.py
 
-Spec: CLAUDE.md — Twilio stub node that records an outbound SMS attempt.
-
 Behaviour under test:
-  - Reads state["outbound_sms_body"]
-  - Stub mode: generates a UUID string sms_conversation_id, sets sms_outreach_sent_at to ISO datetime
+  - Reads state["outbound_sms_body"] and state["phone_number"]
+  - Calls twilio_send_sms and creates an sms_conversations DB row
+  - Generates a UUID sms_conversation_id, sets sms_outreach_sent_at to ISO datetime
   - Writes audit event with event_type='node.send_sms'
   - Returns {"sms_conversation_id": <str>, "sms_outreach_sent_at": <iso-str>,
              "current_node": "send_sms", "error_message": None}
   - None/empty outbound_sms_body → {"error_message": "No SMS body to send"}
+  - Missing phone_number → {"error_message": ...}
   - Never raises
 
-All DB interactions are mocked — these are pure unit tests (no Postgres).
+All external calls (Twilio SDK, DB session) are mocked — pure unit tests.
 """
 
 from __future__ import annotations
 
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 _NODE_MODULE = "src.agent.nodes.send_sms"
 _AUDIT_PATH = f"{_NODE_MODULE}.write_audit_event"
+_TWILIO_PATH = f"{_NODE_MODULE}.twilio_send_sms"
+_SESSION_PATH = f"{_NODE_MODULE}.get_tenant_session"
 
 _ALERT_ID = uuid.uuid4()
 _TENANT_ID = uuid.uuid4()
+_FAKE_MSG_SID = "SMfake123456"
 
 
-def _base_state(outbound_body: str | None = "Please submit your timesheet.") -> dict:
+def _base_state(
+    outbound_body: str | None = "Please submit your timesheet.",
+    phone_number: str | None = "+15551234567",
+) -> dict:
     return {
         "alert_id": _ALERT_ID,
         "tenant_id": _TENANT_ID,
         "outbound_sms_body": outbound_body,
+        "phone_number": phone_number,
         "current_node": "some_prior_node",
         "retry_count": 0,
     }
+
+
+@asynccontextmanager
+async def _mock_session(_tid):
+    """Yield a mock async session for get_tenant_session patches."""
+    sess = AsyncMock()
+    result = MagicMock()
+    result.fetchone.return_value = None
+    sess.execute.return_value = result
+    yield sess
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +67,11 @@ async def test_send_sms_returns_sms_conversation_id() -> None:
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Please submit your timesheet.")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         result = await send_sms(state)
 
     assert "sms_conversation_id" in result
@@ -58,14 +80,17 @@ async def test_send_sms_returns_sms_conversation_id() -> None:
 
 
 async def test_send_sms_conversation_id_is_valid_uuid() -> None:
-    """sms_conversation_id must be parseable as a UUID (stub generates one)."""
+    """sms_conversation_id must be parseable as a UUID."""
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Please submit your timesheet.")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         result = await send_sms(state)
 
-    # Must not raise — a valid UUID string is expected.
     parsed = uuid.UUID(result["sms_conversation_id"])
     assert parsed.version in (1, 4)
 
@@ -75,7 +100,11 @@ async def test_send_sms_each_call_produces_unique_conversation_id() -> None:
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Test body")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         r1 = await send_sms(state)
         r2 = await send_sms(state)
 
@@ -92,12 +121,15 @@ async def test_send_sms_returns_sms_outreach_sent_at() -> None:
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Please submit.")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         result = await send_sms(state)
 
     assert "sms_outreach_sent_at" in result
     assert isinstance(result["sms_outreach_sent_at"], str)
-    # Must parse without error.
     parsed = datetime.fromisoformat(result["sms_outreach_sent_at"])
     assert isinstance(parsed, datetime)
 
@@ -108,13 +140,16 @@ async def test_send_sms_sent_at_is_recent() -> None:
 
     before = datetime.now(timezone.utc)
     state = _base_state("Please submit.")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         result = await send_sms(state)
     after = datetime.now(timezone.utc)
 
     sent_at_raw = result["sms_outreach_sent_at"]
     sent_at = datetime.fromisoformat(sent_at_raw)
-    # Make sent_at offset-aware if it isn't already.
     if sent_at.tzinfo is None:
         sent_at = sent_at.replace(tzinfo=timezone.utc)
 
@@ -172,7 +207,11 @@ async def test_send_sms_writes_audit_event() -> None:
 
     state = _base_state("Submit your hours please.")
     audit_mock = AsyncMock()
-    with patch(_AUDIT_PATH, new=audit_mock):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, new=audit_mock),
+    ):
         await send_sms(state)
 
     audit_mock.assert_called_once()
@@ -184,7 +223,11 @@ async def test_send_sms_audit_event_type_is_correct() -> None:
 
     state = _base_state("Submit your hours please.")
     audit_mock = AsyncMock()
-    with patch(_AUDIT_PATH, new=audit_mock):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, new=audit_mock),
+    ):
         await send_sms(state)
 
     _assert_audit_event_type(audit_mock, "node.send_sms")
@@ -200,7 +243,11 @@ async def test_send_sms_sets_current_node() -> None:
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Submit your hours please.")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         result = await send_sms(state)
 
     assert result.get("current_node") == "send_sms"
@@ -211,7 +258,11 @@ async def test_send_sms_error_message_is_none_on_success() -> None:
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Submit your hours please.")
-    with patch(_AUDIT_PATH, new=AsyncMock()):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
         result = await send_sms(state)
 
     assert result.get("error_message") is None
@@ -227,10 +278,31 @@ async def test_send_sms_never_raises_on_audit_failure() -> None:
     from src.agent.nodes.send_sms import send_sms
 
     state = _base_state("Submit please.")
-    with patch(_AUDIT_PATH, new=AsyncMock(side_effect=Exception("audit failure"))):
+    with (
+        patch(_TWILIO_PATH, AsyncMock(return_value=_FAKE_MSG_SID)),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock(side_effect=Exception("audit failure"))),
+    ):
         result = await send_sms(state)
 
     assert isinstance(result, dict)
+
+
+async def test_send_sms_missing_phone_number_returns_error() -> None:
+    """Missing phone_number in state returns an error dict without calling Twilio."""
+    from src.agent.nodes.send_sms import send_sms
+
+    state = _base_state(phone_number=None)
+    twilio_mock = AsyncMock()
+    with (
+        patch(_TWILIO_PATH, twilio_mock),
+        patch(_SESSION_PATH, _mock_session),
+        patch(_AUDIT_PATH, AsyncMock()),
+    ):
+        result = await send_sms(state)
+
+    assert result.get("error_message") is not None
+    twilio_mock.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

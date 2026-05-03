@@ -59,7 +59,7 @@ async def wait_for_reply(state: TimeAnomalyAlertState) -> dict[str, Any]:
                 {"alert_id": str(alert_id), "tenant_id": str(tenant_id)},
             )
 
-            await schedule_sla_timer(alert_id, fire_at)
+            await schedule_sla_timer(alert_id, fire_at, tenant_id=tenant_id)
 
             await write_audit_event(
                 session=session,

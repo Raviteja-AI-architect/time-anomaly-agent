@@ -3,12 +3,14 @@
 Spec reference: CLAUDE.md — src/worker/ SQS SLA timer worker.
 
 Function under test:
-    src.agent.timers.schedule_sla_timer(alert_id: UUID, fire_at: datetime) -> None
+    src.agent.timers.schedule_sla_timer(
+        alert_id: UUID, fire_at: datetime, *, tenant_id: UUID
+    ) -> None
 
 Behaviour contract:
   - Calls boto3 SQS send_message with the correct QueueUrl and MessageBody.
-  - MessageBody is valid JSON containing 'alert_id' (str form of UUID) and
-    'fire_at' (ISO-format datetime string).
+  - MessageBody is valid JSON containing 'alert_id', 'tenant_id' (both str UUIDs)
+    and 'fire_at' (ISO-format datetime string).
   - Uses DelaySeconds=0 — the worker handles scheduling, not the queue attribute.
   - Reads QueueUrl from env var SLA_TIMER_QUEUE_URL; defaults to localstack URL
     containing 'sla-timer' when the env var is absent.
@@ -41,6 +43,11 @@ def alert_id() -> uuid.UUID:
 
 
 @pytest.fixture()
+def tenant_id() -> uuid.UUID:
+    return uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+
+@pytest.fixture()
 def fire_at() -> datetime:
     return datetime(2026, 5, 10, 14, 30, 0, tzinfo=timezone.utc)
 
@@ -58,12 +65,16 @@ def mock_sqs_client() -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
+_TENANT_ID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+
 async def _call_schedule(
     alert_id: uuid.UUID,
     fire_at: datetime,
     mock_sqs_client: MagicMock,
     *,
     env: dict[str, str] | None = None,
+    tenant_id: uuid.UUID = _TENANT_ID,
 ) -> MagicMock:
     """Invoke schedule_sla_timer with boto3.client patched and optional env overrides.
 
@@ -77,9 +88,9 @@ async def _call_schedule(
     with patch(patch_target, return_value=mock_sqs_client) as _boto_client_mock:
         if env is not None:
             with patch.dict("os.environ", env_patch, clear=False):
-                await schedule_sla_timer(alert_id, fire_at)
+                await schedule_sla_timer(alert_id, fire_at, tenant_id=tenant_id)
         else:
-            await schedule_sla_timer(alert_id, fire_at)
+            await schedule_sla_timer(alert_id, fire_at, tenant_id=tenant_id)
 
     return mock_sqs_client
 
@@ -167,6 +178,26 @@ async def test_schedule_sla_timer_body_contains_fire_at(
 
 
 # ---------------------------------------------------------------------------
+# Test 4b — JSON body contains tenant_id as string form of the UUID
+# ---------------------------------------------------------------------------
+
+
+async def test_schedule_sla_timer_body_contains_tenant_id(
+    alert_id: uuid.UUID,
+    fire_at: datetime,
+    mock_sqs_client: MagicMock,
+) -> None:
+    """Parsed MessageBody must have 'tenant_id' equal to str(_TENANT_ID)."""
+    client = await _call_schedule(alert_id, fire_at, mock_sqs_client)
+
+    body = json.loads(client.send_message.call_args.kwargs["MessageBody"])
+    assert "tenant_id" in body, "MessageBody JSON must contain 'tenant_id' key"
+    assert body["tenant_id"] == str(_TENANT_ID), (
+        f"Expected tenant_id '{_TENANT_ID}' but got '{body['tenant_id']}'"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Test 5 — QueueUrl is read from SLA_TIMER_QUEUE_URL env var
 # ---------------------------------------------------------------------------
 
@@ -229,7 +260,7 @@ async def test_schedule_sla_timer_default_queue_url_is_localstack(
             import src.agent.timers as timers_module  # noqa: PLC0415
 
             reload(timers_module)
-            await timers_module.schedule_sla_timer(alert_id, fire_at)
+            await timers_module.schedule_sla_timer(alert_id, fire_at, tenant_id=_TENANT_ID)
 
     queue_url = mock_sqs_client.send_message.call_args.kwargs["QueueUrl"]
     assert "sla-timer" in queue_url, (

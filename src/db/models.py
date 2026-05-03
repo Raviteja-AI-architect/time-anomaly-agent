@@ -19,7 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.db.base import Base
@@ -325,6 +325,49 @@ class BullhornCredentials(Base):
     )
 
 
+# ---------------------------------------------------------------------------
+# Migration 008 — sms_conversations (RLS)
+# ---------------------------------------------------------------------------
+
+
+class SmsConversation(Base):
+    __tablename__ = "sms_conversations"
+    __table_args__ = (
+        UniqueConstraint("alert_id", name="uq_sms_conversations_alert"),
+        Index(
+            "idx_sms_conversations_tenant_phone_state",
+            "tenant_id", "phone_number", "conversation_state",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    alert_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_alerts.id", ondelete="CASCADE"), nullable=False
+    )
+    phone_number: Mapped[str] = mapped_column(Text, nullable=False)
+    conversation_state: Mapped[str] = mapped_column(Text, nullable=False)
+    turns: Mapped[list[Any]] = mapped_column(
+        JSONB, server_default=func.cast("[]", JSONB), nullable=False
+    )
+    last_inbound_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True
+    )
+    last_outbound_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 __all__ = [
     "Base",
     "Tenant",
@@ -335,4 +378,5 @@ __all__ = [
     "ExceptionRegistry",
     "AgentSetting",
     "BullhornCredentials",
+    "SmsConversation",
 ]

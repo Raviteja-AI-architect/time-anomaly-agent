@@ -536,6 +536,91 @@ async def test_bullhorn_credentials_one_per_tenant() -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Migration 008 — sms_conversations (RLS)
+# ---------------------------------------------------------------------------
+
+
+async def test_sms_conversations_rls_isolation() -> None:
+    """Tenant A cannot see Tenant B's sms_conversations via the app role."""
+    tenant_a = _uuid()
+    tenant_b = _uuid()
+    placement_a = _uuid()
+    placement_b = _uuid()
+    alert_a = _uuid()
+    alert_b = _uuid()
+    conv_a = _uuid()
+    conv_b = _uuid()
+
+    async with admin_session() as sess:
+        for tid, slug in [
+            (tenant_a, f"sms-a-{tenant_a}"),
+            (tenant_b, f"sms-b-{tenant_b}"),
+        ]:
+            await sess.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+                {"id": str(tid), "name": "SMS Tenant", "slug": slug},
+            )
+        for pid, tid, bh in [
+            (placement_a, tenant_a, f"bh-sms-a-{placement_a}"),
+            (placement_b, tenant_b, f"bh-sms-b-{placement_b}"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO placements (id, tenant_id, bullhorn_id, candidate_name)"
+                    " VALUES (:id, :tid, :bh, :name)"
+                ),
+                {"id": str(pid), "tid": str(tid), "bh": bh, "name": "SMS Candidate"},
+            )
+        await _insert_alert(sess, alert_a, tenant_a, placement_a)
+        await _insert_alert(sess, alert_b, tenant_b, placement_b)
+        for cid, tid, aid, phone in [
+            (conv_a, tenant_a, alert_a, "+15550001111"),
+            (conv_b, tenant_b, alert_b, "+15550002222"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO sms_conversations"
+                    " (id, tenant_id, alert_id, phone_number, conversation_state)"
+                    " VALUES (:id, :tid, :aid, :phone, :state)"
+                ),
+                {
+                    "id": str(cid),
+                    "tid": str(tid),
+                    "aid": str(aid),
+                    "phone": phone,
+                    "state": "AWAITING_INITIAL",
+                },
+            )
+
+    async with app_session(tenant_a) as sess:
+        row = await sess.execute(
+            text("SELECT id FROM sms_conversations WHERE id = :id"), {"id": str(conv_b)}
+        )
+        assert row.fetchone() is None, "Tenant A must not see Tenant B's conversation"
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM sms_conversations WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("SET LOCAL session_replication_role = replica")
+        )
+        await sess.execute(
+            text("DELETE FROM agent_alerts WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM placements WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :a OR id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+
+
 TENANT_SCOPED_TABLES = (
     "placements",
     "timesheets",
@@ -544,6 +629,7 @@ TENANT_SCOPED_TABLES = (
     "exception_registry",
     "agent_settings",
     "bullhorn_credentials",
+    "sms_conversations",
 )
 
 
@@ -566,6 +652,8 @@ async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
     setting_b = _uuid()
     cred_a = _uuid()
     cred_b = _uuid()
+    conv_a = _uuid()
+    conv_b = _uuid()
 
     async with admin_session() as sess:
         for tid, slug in [(tenant_a, f"iso-a-{tenant_a}"), (tenant_b, f"iso-b-{tenant_b}")]:
@@ -656,6 +744,24 @@ async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
                     "url": f"https://rest.bullhornstaffing.com/rest-services/{suffix}",
                 },
             )
+        for cvid, tid, aid, phone in [
+            (conv_a, tenant_a, alert_a, "+15550001111"),
+            (conv_b, tenant_b, alert_b, "+15550002222"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO sms_conversations"
+                    " (id, tenant_id, alert_id, phone_number, conversation_state)"
+                    " VALUES (:id, :tid, :aid, :phone, :state)"
+                ),
+                {
+                    "id": str(cvid),
+                    "tid": str(tid),
+                    "aid": str(aid),
+                    "phone": phone,
+                    "state": "AWAITING_INITIAL",
+                },
+            )
 
     async with app_session(tenant_b) as sess:
         result = await sess.execute(
@@ -692,6 +798,10 @@ async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
         )
         await sess.execute(
             text("DELETE FROM bullhorn_credentials WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM sms_conversations WHERE tenant_id = :a OR tenant_id = :b"),
             {"a": str(tenant_a), "b": str(tenant_b)},
         )
         await sess.execute(

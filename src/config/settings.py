@@ -22,5 +22,14 @@ class Settings(BaseSettings):
     BULLHORN_CREDS_KEK: str = ""           # required in non-local envs
     BULLHORN_CREDS_KEK_PREVIOUS: str = ""  # optional; used during KEK rotation
 
+    # Twilio SMS
+    TWILIO_ACCOUNT_SID: str = ""
+    TWILIO_AUTH_TOKEN: str = ""
+    TWILIO_FROM_NUMBER: str = ""  # E.164 format, e.g. +15551234567
+
+    # SQS (localstack default for local dev)
+    SLA_TIMER_QUEUE_URL: str = "http://localhost:4566/000000000000/sla-timer"
+    AWS_ENDPOINT_URL: str = ""  # override for localstack; empty = real AWS
+
 
 settings = Settings()

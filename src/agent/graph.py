@@ -115,13 +115,21 @@ def _route_after_verify(state: TimeAnomalyAlertState) -> str:
 # ---------------------------------------------------------------------------
 
 
-def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> "CompiledStateGraph":
+def build_graph(
+    checkpointer: BaseCheckpointSaver | None = None,
+    interrupt_before: list[str] | None = None,
+) -> "CompiledStateGraph":
     """Compile and return the TimeAnomaly StateGraph.
 
     Args:
         checkpointer: LangGraph checkpoint saver.  Defaults to MemorySaver when
                       None (suitable for tests and local dev).  Pass
                       AsyncPostgresSaver for production durability.
+        interrupt_before: Optional list of node names at which the graph should
+                          pause before execution (e.g. ``["parse_reply"]`` for
+                          the production wait-for-reply pattern).  When None the
+                          graph runs continuously, which is the correct behaviour
+                          for unit/e2e tests.
 
     Returns:
         Compiled LangGraph StateGraph.
@@ -218,4 +226,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> "CompiledSta
 
     g.add_edge("set_resolution_state", "close_alert")
 
-    return g.compile(checkpointer=checkpointer)
+    compile_kwargs: dict = {"checkpointer": checkpointer}
+    if interrupt_before:
+        compile_kwargs["interrupt_before"] = interrupt_before
+    return g.compile(**compile_kwargs)
