@@ -247,7 +247,7 @@ async def _write_human_event(
             "tenant_id": str(tenant_id),
             "event_type": event_type,
             "actor_id": actor_id,
-            "metadata": metadata,
+            "metadata": json.dumps(metadata) if metadata is not None else None,
         },
     )
 

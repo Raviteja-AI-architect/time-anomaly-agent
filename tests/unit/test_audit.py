@@ -199,9 +199,10 @@ async def test_write_audit_event_passes_metadata() -> None:
 
     params = _get_bound_params(session)
 
+    import json as _json
     assert "metadata" in params, f"'metadata' missing from bind params: {params}"
-    assert params["metadata"] == meta, (
-        f"metadata not passed through: expected {meta!r}, got {params['metadata']!r}"
+    assert params["metadata"] == _json.dumps(meta), (
+        f"metadata not serialized correctly: expected {_json.dumps(meta)!r}, got {params['metadata']!r}"
     )
 
 
@@ -286,9 +287,10 @@ async def test_write_audit_event_prior_state_snapshot() -> None:
     assert "prior_state_snapshot" in params, (
         f"'prior_state_snapshot' missing from bind params: {params}"
     )
-    assert params["prior_state_snapshot"] == snapshot, (
-        f"prior_state_snapshot not passed through: "
-        f"expected {snapshot!r}, got {params['prior_state_snapshot']!r}"
+    import json as _json
+    assert params["prior_state_snapshot"] == _json.dumps(snapshot), (
+        f"prior_state_snapshot not serialized correctly: "
+        f"expected {_json.dumps(snapshot)!r}, got {params['prior_state_snapshot']!r}"
     )
 
 

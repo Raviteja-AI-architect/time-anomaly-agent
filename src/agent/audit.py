@@ -10,6 +10,7 @@ Committing the surrounding transaction is the caller's (node's) responsibility.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID
 
@@ -69,8 +70,8 @@ async def write_audit_event(
         "event_type": event_type,
         "actor_type": "agent",
         "actor_id": "time_anomaly",
-        "metadata": metadata,
+        "metadata": json.dumps(metadata) if metadata is not None else None,
         "reversal_available": reversal_available,
-        "prior_state_snapshot": prior_state_snapshot,
+        "prior_state_snapshot": json.dumps(prior_state_snapshot) if prior_state_snapshot is not None else None,
     }
     await session.execute(_INSERT_SQL, params)

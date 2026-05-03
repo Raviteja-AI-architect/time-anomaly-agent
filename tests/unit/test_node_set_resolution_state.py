@@ -174,12 +174,37 @@ async def test_agent_auto_resolved_for_each_bh_action(bh_action: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 4 — AGENT_AUTO_RESOLVED when HITL DNW confirmed (reply_choice == "2")
+# Test 4 — EMPLOYEE_CORRECTED when employee says already submitted (choice "2")
 # ---------------------------------------------------------------------------
 
 
-async def test_agent_auto_resolved_when_hitl_dnw_confirmed() -> None:
-    """hitl_queued_at set + employee_reply_choice='2' must resolve to AGENT_AUTO_RESOLVED."""
+async def test_employee_corrected_when_reply_is_2() -> None:
+    """employee_reply_choice='2' (already submitted) must resolve to EMPLOYEE_CORRECTED.
+
+    Priority 2b fires before the old priority-4 hitl_queued_at + choice-2 case,
+    so EMPLOYEE_CORRECTED wins even when hitl_queued_at is also set.
+    """
+    from src.agent.nodes.set_resolution_state import set_resolution_state
+
+    ctx, _session = _make_session_ctx()
+    state = _base_state(
+        employee_reply_choice="2",
+        pending_bh_action=None,
+        hitl_queued_at=None,
+    )
+
+    with (
+        patch(_SESSION_PATH, new=ctx),
+        patch(_AUDIT_PATH, new=AsyncMock()),
+    ):
+        result = await set_resolution_state(state)
+
+    assert result["alert_state"] == "EMPLOYEE_CORRECTED"
+    assert result["error_message"] is None
+
+
+async def test_employee_corrected_choice_2_takes_priority_over_hitl_queued() -> None:
+    """choice '2' + hitl_queued_at set — EMPLOYEE_CORRECTED wins (priority 2b > priority 4)."""
     from src.agent.nodes.set_resolution_state import set_resolution_state
 
     ctx, _session = _make_session_ctx()
@@ -195,7 +220,7 @@ async def test_agent_auto_resolved_when_hitl_dnw_confirmed() -> None:
     ):
         result = await set_resolution_state(state)
 
-    assert result["alert_state"] == "AGENT_AUTO_RESOLVED"
+    assert result["alert_state"] == "EMPLOYEE_CORRECTED"
     assert result["error_message"] is None
 
 

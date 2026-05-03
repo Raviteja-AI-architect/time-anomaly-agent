@@ -20,7 +20,7 @@ from src.agent.state import TimeAnomalyAlertState
 # Maps reply choice → next node name in the graph.
 _CHOICE_ROUTES: dict[str, str] = {
     "1": "send_recruiter_email",
-    "2": "close_alert",
+    "2": "set_resolution_state",
     "3": "request_human_dnw",
     "4": "escalate_to_hitl_full",
 }

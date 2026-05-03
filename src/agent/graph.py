@@ -4,8 +4,8 @@ Main detection/outreach flow
 -----------------------------
   load_alert → run_detectors → [_route_after_detectors]
     ├─ has new alerts → send_sms → wait_for_reply → parse_reply → [route_branch]
-    │    ├─ choice 1 → send_recruiter_email → close_alert → END
-    │    ├─ choice 2 → close_alert → END
+    │    ├─ choice 1 → send_recruiter_email → set_resolution_state → close_alert → END
+    │    ├─ choice 2 → set_resolution_state → close_alert → END
     │    ├─ choice 3 → request_human_dnw → END
     │    └─ choice 4 / error → escalate_to_hitl_full → END
     ├─ no new alerts → END
@@ -183,14 +183,14 @@ def build_graph(
         route_branch,
         {
             "send_recruiter_email": "send_recruiter_email",
-            "close_alert": "close_alert",
+            "set_resolution_state": "set_resolution_state",
             "request_human_dnw": "request_human_dnw",
             "escalate_to_hitl_full": "escalate_to_hitl_full",
         },
     )
 
-    # Choice 1: recruiter notified → close
-    g.add_edge("send_recruiter_email", "close_alert")
+    # Choice 1: recruiter notified → resolve → close
+    g.add_edge("send_recruiter_email", "set_resolution_state")
 
     # Terminal edges (main flow)
     g.add_edge("close_alert", END)

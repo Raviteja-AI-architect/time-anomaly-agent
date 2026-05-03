@@ -34,8 +34,12 @@ def _determine_resolution(state: TimeAnomalyAlertState) -> str:
     if state.get("alert_state") in _PASSTHROUGH_STATES:
         return state["alert_state"]
 
-    # Priority 2: employee acknowledged and corrected
+    # Priority 2: employee acknowledged and corrected (will submit)
     if state.get("employee_reply_choice") == "1":
+        return "EMPLOYEE_CORRECTED"
+
+    # Priority 2b: employee confirmed already submitted
+    if state.get("employee_reply_choice") == "2":
         return "EMPLOYEE_CORRECTED"
 
     # Priority 3: agent completed a BH write

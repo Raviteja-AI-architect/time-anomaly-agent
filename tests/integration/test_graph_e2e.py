@@ -91,6 +91,8 @@ _close_alert_ok = _ok("close_alert", {"alert_state": "RESOLVED"})
 
 _send_recruiter_email_ok = _ok("send_recruiter_email")
 
+_set_resolution_state_ok = _ok("set_resolution_state", {"alert_state": "EMPLOYEE_CORRECTED"})
+
 _request_human_dnw_ok = _ok(
     "request_human_dnw",
     {
@@ -173,10 +175,10 @@ async def test_no_new_alerts_ends_without_sms():
 
 
 async def test_choice_1_will_submit_routes_to_recruiter_then_close():
-    """Reply choice 1 → send_recruiter_email → close_alert."""
+    """Reply choice 1 → send_recruiter_email → set_resolution_state → close_alert."""
     from src.agent.graph import build_graph
 
-    mock_close = AsyncMock(return_value={"alert_state": "RESOLVED", "current_node": "close_alert", "error_message": None})
+    mock_close = AsyncMock(return_value={"alert_state": "EMPLOYEE_CORRECTED", "current_node": "close_alert", "error_message": None})
     mock_escalate = AsyncMock(return_value={"alert_state": "HITL_PENDING", "current_node": "escalate_to_hitl_full", "error_message": None})
 
     with (
@@ -186,6 +188,7 @@ async def test_choice_1_will_submit_routes_to_recruiter_then_close():
         patch("src.agent.graph.wait_for_reply", _wait_for_reply_ok),
         patch("src.agent.graph.parse_reply", _parse_reply_fake("1")),
         patch("src.agent.graph.send_recruiter_email", _send_recruiter_email_ok),
+        patch("src.agent.graph.set_resolution_state", _set_resolution_state_ok),
         patch("src.agent.graph.close_alert", mock_close),
         patch("src.agent.graph.request_human_dnw", _ok("request_human_dnw")),
         patch("src.agent.graph.request_human_reverse_dnw", _ok("request_human_reverse_dnw")),
@@ -202,16 +205,16 @@ async def test_choice_1_will_submit_routes_to_recruiter_then_close():
         result = await graph.ainvoke(_BASE_INPUT, config=_thread())
 
     assert result.get("current_node") == "close_alert"
-    assert result.get("alert_state") == "RESOLVED"
+    assert result.get("alert_state") == "EMPLOYEE_CORRECTED"
     assert mock_close.call_count == 1
     assert mock_escalate.call_count == 0
 
 
 async def test_choice_2_already_submitted_routes_to_close():
-    """Reply choice 2 → close_alert (route_branch maps '2' → 'close_alert')."""
+    """Reply choice 2 → set_resolution_state → close_alert (no recruiter email)."""
     from src.agent.graph import build_graph
 
-    mock_close = AsyncMock(return_value={"alert_state": "RESOLVED", "current_node": "close_alert", "error_message": None})
+    mock_close = AsyncMock(return_value={"alert_state": "EMPLOYEE_CORRECTED", "current_node": "close_alert", "error_message": None})
     mock_recruiter = AsyncMock(return_value={"current_node": "send_recruiter_email", "error_message": None})
 
     with (
@@ -221,6 +224,7 @@ async def test_choice_2_already_submitted_routes_to_close():
         patch("src.agent.graph.wait_for_reply", _wait_for_reply_ok),
         patch("src.agent.graph.parse_reply", _parse_reply_fake("2")),
         patch("src.agent.graph.send_recruiter_email", mock_recruiter),
+        patch("src.agent.graph.set_resolution_state", _set_resolution_state_ok),
         patch("src.agent.graph.close_alert", mock_close),
         patch("src.agent.graph.request_human_dnw", _ok("request_human_dnw")),
         patch("src.agent.graph.request_human_reverse_dnw", _ok("request_human_reverse_dnw")),
@@ -237,7 +241,7 @@ async def test_choice_2_already_submitted_routes_to_close():
         result = await graph.ainvoke(_BASE_INPUT, config=_thread())
 
     assert result.get("current_node") == "close_alert"
-    assert result.get("alert_state") == "RESOLVED"
+    assert result.get("alert_state") == "EMPLOYEE_CORRECTED"
     assert mock_recruiter.call_count == 0, "send_recruiter_email must NOT run for choice 2"
 
 

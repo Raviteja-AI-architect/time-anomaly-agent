@@ -14,12 +14,27 @@ All DB interactions are mocked — these are pure unit tests (no Postgres).
 from __future__ import annotations
 
 import uuid
-from unittest.mock import AsyncMock, patch
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 _NODE_MODULE = "src.agent.nodes.parse_reply"
 _AUDIT_PATH = f"{_NODE_MODULE}.write_audit_event"
+_SESSION_PATH = f"{_NODE_MODULE}.get_tenant_session"
+
+
+@asynccontextmanager
+async def _null_session(_tid):
+    session = MagicMock()
+    session.execute = AsyncMock()
+    yield session
+
+
+@pytest.fixture(autouse=True)
+def _mock_parse_reply_session():
+    with patch(_SESSION_PATH, new=_null_session):
+        yield
 
 _ALERT_ID = uuid.uuid4()
 _TENANT_ID = uuid.uuid4()

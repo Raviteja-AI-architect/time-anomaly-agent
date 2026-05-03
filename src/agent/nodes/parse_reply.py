@@ -20,6 +20,7 @@ from uuid import UUID
 
 from src.agent.audit import write_audit_event
 from src.agent.state import TimeAnomalyAlertState
+from src.db.session import get_tenant_session
 
 # Keyword sets — order matters for multi-phrase matching (most specific first).
 _CHOICE_1_PHRASES = frozenset({"will submit", "submitting", "yes", "going to", "will do"})
@@ -80,14 +81,14 @@ async def parse_reply(state: TimeAnomalyAlertState) -> dict[str, Any]:
         normalised = body.strip().lower()
         choice = _classify(normalised)
 
-        # TODO(Phase 5: Twilio): pass a real session once wait_for_reply owns one
-        await write_audit_event(
-            None,  # type: ignore[arg-type]
-            tenant_id,
-            alert_id,
-            event_type="node.parse_reply",
-            metadata={"raw_body": body, "choice": choice},
-        )
+        async with get_tenant_session(tenant_id) as session:
+            await write_audit_event(
+                session,
+                tenant_id,
+                alert_id,
+                event_type="node.parse_reply",
+                metadata={"raw_body": body, "choice": choice},
+            )
 
         return {
             "employee_reply_choice": choice,
