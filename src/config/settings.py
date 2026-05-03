@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     SLA_TIMER_QUEUE_URL: str = "http://localhost:4566/000000000000/sla-timer"
     AWS_ENDPOINT_URL: str = ""  # override for localstack; empty = real AWS
 
+    # Resend email
+    RESEND_API_KEY: str = ""          # required in non-local envs
+    RESEND_FROM_EMAIL: str = ""       # e.g. "Time Anomaly Agent <alerts@yourdomain.com>"
+
     # HITL Dashboard JWT
     JWT_SECRET: str = ""  # required in non-local envs; empty string disables dashboard login
     JWT_ALGORITHM: str = "HS256"

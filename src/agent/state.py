@@ -59,6 +59,7 @@ class TimeAnomalyAlertState(TypedDict, total=False):
     recruiter_email_address: str | None
     recruiter_email_subject: str | None
     recruiter_email_body: str | None
+    recruiter_email_template_key: str | None  # overrides default key derived from alert_type
 
     # ------------------------------------------------------------------ HITL
     # Set by request_human_* and escalate_to_hitl_full nodes.

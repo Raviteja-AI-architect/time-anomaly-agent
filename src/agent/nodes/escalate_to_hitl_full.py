@@ -6,15 +6,15 @@ Spec references:
   - nodes-builder contract: never raises; on error returns dict with error_message set.
   - CLAUDE.md hard rule #5: writes one agent_alert_events audit row before returning.
 
-Used when: business outreach has failed or no employee response after SLA exhaustion.
-No deeplink is generated — the human reviewer uses the dashboard to action the full case.
+Phase 7: Sends biz_outreach_request_recruiter email before queuing in dashboard.
+Email send failure is non-fatal — escalation continues regardless.
 No bullhorn imports permitted in this file — hard rule #8 boundary.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +23,12 @@ from sqlalchemy import text
 from src.agent.audit import write_audit_event
 from src.agent.state import TimeAnomalyAlertState
 from src.db.session import get_tenant_session
+from src.email.resend_client import send_email
+from src.email.templates import biz_outreach_request_recruiter
+
+_PLACEMENT_QUERY = text(
+    "SELECT candidate_name, client_name FROM placements WHERE id = :pid AND tenant_id = :tid"
+)
 
 _UPDATE_SQL = text(
     """
@@ -63,6 +69,38 @@ async def escalate_to_hitl_full(state: TimeAnomalyAlertState) -> dict[str, Any]:
             "Full HITL escalation — review alert and contact employee"
         )
         new_state = "HITL_PENDING"
+
+        # Send biz_outreach_request_recruiter email before queuing in dashboard.
+        # Failure is non-fatal: log and continue so escalation always completes.
+        recruiter_email: str | None = state.get("recruiter_email_address")
+        if recruiter_email:
+            try:
+                placement_id: UUID | None = state.get("placement_id")
+                period_end: date | None = state.get("period_end_date")
+                async with get_tenant_session(tenant_id) as _sess:
+                    placement_row = (
+                        await _sess.execute(
+                            _PLACEMENT_QUERY,
+                            {"pid": str(placement_id), "tid": str(tenant_id)},
+                        )
+                    ).fetchone() if placement_id else None
+                    candidate_name = (
+                        placement_row.candidate_name if placement_row else "Employee"
+                    )
+                    client_name = placement_row.client_name if placement_row else ""
+                    rendered = await biz_outreach_request_recruiter(
+                        _sess, tenant_id,
+                        candidate_name=candidate_name,
+                        client_name=client_name,
+                        period_end=period_end or date.today(),
+                    )
+                await send_email(
+                    tenant_id, recruiter_email,
+                    rendered.subject, rendered.body_html, rendered.body_text,
+                    alert_id=alert_id, template_key="biz_outreach_request_recruiter",
+                )
+            except Exception:  # noqa: BLE001
+                pass  # email failure must not abort HITL escalation
 
         async with get_tenant_session(tenant_id) as session:
             await session.execute(

@@ -18,6 +18,7 @@ from sqlalchemy import (
     TIMESTAMP,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -399,6 +400,91 @@ class DashboardUser(Base):
     )
 
 
+# ---------------------------------------------------------------------------
+# Migration 010 — message_templates + email_sends (RLS)
+# ---------------------------------------------------------------------------
+
+
+class MessageTemplate(Base):
+    """Per-tenant or platform-default (tenant_id IS NULL) email templates.
+
+    Platform defaults are inserted by migrations running as superuser, which
+    bypasses the RLS WITH CHECK policy. The app role has SELECT only.
+    """
+
+    __tablename__ = "message_templates"
+    __table_args__ = (
+        # Partial unique indexes because a standard UNIQUE constraint treats
+        # NULL as distinct from NULL, allowing duplicate platform-default rows.
+        Index(
+            "uq_msg_tmpl_tenant",
+            "tenant_id",
+            "template_key",
+            "language",
+            unique=True,
+            postgresql_where=text("tenant_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_msg_tmpl_platform",
+            "template_key",
+            "language",
+            unique=True,
+            postgresql_where=text("tenant_id IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    template_key: Mapped[str] = mapped_column(Text, nullable=False)
+    language: Mapped[str] = mapped_column(Text, server_default="en", nullable=False)
+    subject: Mapped[str] = mapped_column(Text, nullable=False)
+    body_html: Mapped[str] = mapped_column(Text, nullable=False)
+    body_text: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class EmailSend(Base):
+    """Idempotency log for emails dispatched via Resend.
+
+    One row per (alert_id, template_key). No updates ever happen — the table
+    has no updated_at column and the app role holds SELECT + INSERT only.
+    """
+
+    __tablename__ = "email_sends"
+    __table_args__ = (
+        UniqueConstraint("alert_id", "template_key", name="uq_email_sends_alert_template"),
+        Index("idx_email_sends_tenant_alert", "tenant_id", "alert_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    alert_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_alerts.id", ondelete="CASCADE"), nullable=False
+    )
+    template_key: Mapped[str] = mapped_column(Text, nullable=False)
+    resend_message_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    to_email: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 __all__ = [
     "Base",
     "Tenant",
@@ -411,4 +497,6 @@ __all__ = [
     "BullhornCredentials",
     "SmsConversation",
     "DashboardUser",
+    "MessageTemplate",
+    "EmailSend",
 ]

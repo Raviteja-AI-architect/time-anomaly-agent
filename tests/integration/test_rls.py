@@ -678,6 +678,301 @@ async def test_dashboard_users_rls_isolation() -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Migration 010 — message_templates (RLS with NULL-tenant platform defaults)
+#               + email_sends (RLS, append-only log)
+# ---------------------------------------------------------------------------
+
+
+async def test_message_templates_platform_default_visible_to_all_tenants() -> None:
+    """Platform-default templates (tenant_id IS NULL) must be readable by any tenant."""
+    tenant_id = _uuid()
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+            {"id": str(tenant_id), "name": "MT Tenant", "slug": f"mt-{tenant_id}"},
+        )
+        # Insert a platform-default template as superuser (bypasses RLS WITH CHECK).
+        await sess.execute(
+            text(
+                "INSERT INTO message_templates"
+                " (template_key, language, subject, body_html, body_text)"
+                " VALUES (:key, 'en', :subj, :html, :txt)"
+            ),
+            {
+                "key": f"test_platform_default_{tenant_id}",
+                "subj": "Test subject",
+                "html": "<p>Test</p>",
+                "txt": "Test",
+            },
+        )
+
+    async with app_session(tenant_id) as sess:
+        row = await sess.execute(
+            text(
+                "SELECT template_key FROM message_templates"
+                " WHERE template_key = :key AND tenant_id IS NULL"
+            ),
+            {"key": f"test_platform_default_{tenant_id}"},
+        )
+        assert row.fetchone() is not None, "App role must see platform-default templates"
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM message_templates WHERE template_key = :key"),
+            {"key": f"test_platform_default_{tenant_id}"},
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :id"), {"id": str(tenant_id)}
+        )
+
+
+async def test_message_templates_rls_isolation() -> None:
+    """Tenant A cannot see Tenant B's tenant-scoped message_templates via app role."""
+    tenant_a = _uuid()
+    tenant_b = _uuid()
+
+    async with admin_session() as sess:
+        for tid, slug in [
+            (tenant_a, f"mt-a-{tenant_a}"),
+            (tenant_b, f"mt-b-{tenant_b}"),
+        ]:
+            await sess.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+                {"id": str(tid), "name": "MT Tenant", "slug": slug},
+            )
+        # Insert one tenant-scoped template per tenant as superuser.
+        for tid in (tenant_a, tenant_b):
+            await sess.execute(
+                text(
+                    "INSERT INTO message_templates"
+                    " (tenant_id, template_key, language, subject, body_html, body_text)"
+                    " VALUES (:tid, :key, 'en', :subj, :html, :txt)"
+                ),
+                {
+                    "tid": str(tid),
+                    "key": f"custom_{tid}",
+                    "subj": "Custom subject",
+                    "html": "<p>Custom</p>",
+                    "txt": "Custom",
+                },
+            )
+
+    # Tenant A must not see Tenant B's tenant-scoped row.
+    async with app_session(tenant_a) as sess:
+        row = await sess.execute(
+            text(
+                "SELECT id FROM message_templates"
+                " WHERE tenant_id = :tid"
+            ),
+            {"tid": str(tenant_b)},
+        )
+        assert row.fetchone() is None, "Tenant A must not see Tenant B's templates"
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM message_templates WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :a OR id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+
+
+async def test_message_templates_with_check_blocks_cross_tenant_write() -> None:
+    """App role cannot INSERT a message_templates row whose tenant_id differs from the session tenant."""
+    tenant_a = _uuid()
+    tenant_b = _uuid()
+
+    async with admin_session() as sess:
+        for tid, slug in [
+            (tenant_a, f"mt-wc-a-{tenant_a}"),
+            (tenant_b, f"mt-wc-b-{tenant_b}"),
+        ]:
+            await sess.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+                {"id": str(tid), "name": "MT WC Tenant", "slug": slug},
+            )
+
+    with pytest.raises(Exception):
+        async with app_session(tenant_a) as sess:
+            # tenant_id = tenant_b while session is scoped to tenant_a — violates WITH CHECK
+            await sess.execute(
+                text(
+                    "INSERT INTO message_templates"
+                    " (tenant_id, template_key, language, subject, body_html, body_text)"
+                    " VALUES (:tid, :key, 'en', :subj, :html, :txt)"
+                ),
+                {
+                    "tid": str(tenant_b),
+                    "key": f"forbidden_{tenant_b}",
+                    "subj": "Forbidden",
+                    "html": "<p>Forbidden</p>",
+                    "txt": "Forbidden",
+                },
+            )
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :a OR id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+
+
+async def test_email_sends_rls_isolation() -> None:
+    """Tenant A cannot see Tenant B's email_sends via the app role."""
+    tenant_a = _uuid()
+    tenant_b = _uuid()
+    placement_a = _uuid()
+    placement_b = _uuid()
+    alert_a = _uuid()
+    alert_b = _uuid()
+    send_a = _uuid()
+    send_b = _uuid()
+
+    async with admin_session() as sess:
+        for tid, slug in [
+            (tenant_a, f"es-a-{tenant_a}"),
+            (tenant_b, f"es-b-{tenant_b}"),
+        ]:
+            await sess.execute(
+                text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+                {"id": str(tid), "name": "ES Tenant", "slug": slug},
+            )
+        for pid, tid, bh in [
+            (placement_a, tenant_a, f"bh-es-a-{placement_a}"),
+            (placement_b, tenant_b, f"bh-es-b-{placement_b}"),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO placements (id, tenant_id, bullhorn_id, candidate_name)"
+                    " VALUES (:id, :tid, :bh, :name)"
+                ),
+                {"id": str(pid), "tid": str(tid), "bh": bh, "name": "ES Candidate"},
+            )
+        await _insert_alert(sess, alert_a, tenant_a, placement_a)
+        await _insert_alert(sess, alert_b, tenant_b, placement_b)
+        for sid, tid, aid in [
+            (send_a, tenant_a, alert_a),
+            (send_b, tenant_b, alert_b),
+        ]:
+            await sess.execute(
+                text(
+                    "INSERT INTO email_sends"
+                    " (id, tenant_id, alert_id, template_key, to_email)"
+                    " VALUES (:id, :tid, :aid, :key, :email)"
+                ),
+                {
+                    "id": str(sid),
+                    "tid": str(tid),
+                    "aid": str(aid),
+                    "key": "consecutive_miss_recruiter",
+                    "email": f"recruiter-{sid}@example.com",
+                },
+            )
+
+    async with app_session(tenant_a) as sess:
+        row = await sess.execute(
+            text("SELECT id FROM email_sends WHERE id = :id"), {"id": str(send_b)}
+        )
+        assert row.fetchone() is None, "Tenant A must not see Tenant B's email_sends"
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM email_sends WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(text("SET LOCAL session_replication_role = replica"))
+        await sess.execute(
+            text("DELETE FROM agent_alerts WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM placements WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :a OR id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+
+
+async def test_email_sends_idempotency_constraint() -> None:
+    """A second email_sends row for the same (alert_id, template_key) must raise."""
+    tenant_id = _uuid()
+    placement_id = _uuid()
+    alert_id = _uuid()
+    send_1 = _uuid()
+    send_2 = _uuid()
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("INSERT INTO tenants (id, name, slug) VALUES (:id, :name, :slug)"),
+            {"id": str(tenant_id), "name": "Idem Tenant", "slug": f"idem-{tenant_id}"},
+        )
+        await sess.execute(
+            text(
+                "INSERT INTO placements (id, tenant_id, bullhorn_id, candidate_name)"
+                " VALUES (:id, :tid, :bh, :name)"
+            ),
+            {
+                "id": str(placement_id),
+                "tid": str(tenant_id),
+                "bh": f"bh-idem-{placement_id}",
+                "name": "Idem Candidate",
+            },
+        )
+        await _insert_alert(sess, alert_id, tenant_id, placement_id)
+        await sess.execute(
+            text(
+                "INSERT INTO email_sends"
+                " (id, tenant_id, alert_id, template_key, to_email)"
+                " VALUES (:id, :tid, :aid, :key, :email)"
+            ),
+            {
+                "id": str(send_1),
+                "tid": str(tenant_id),
+                "aid": str(alert_id),
+                "key": "consecutive_miss_recruiter",
+                "email": "recruiter@example.com",
+            },
+        )
+
+    with pytest.raises(DBAPIError):
+        async with admin_session() as sess:
+            await sess.execute(
+                text(
+                    "INSERT INTO email_sends"
+                    " (id, tenant_id, alert_id, template_key, to_email)"
+                    " VALUES (:id, :tid, :aid, :key, :email)"
+                ),
+                {
+                    "id": str(send_2),
+                    "tid": str(tenant_id),
+                    "aid": str(alert_id),
+                    "key": "consecutive_miss_recruiter",
+                    "email": "recruiter@example.com",
+                },
+            )
+
+    async with admin_session() as sess:
+        await sess.execute(
+            text("DELETE FROM email_sends WHERE tenant_id = :tid"), {"tid": str(tenant_id)}
+        )
+        await sess.execute(text("SET LOCAL session_replication_role = replica"))
+        await sess.execute(
+            text("DELETE FROM agent_alerts WHERE id = :id"), {"id": str(alert_id)}
+        )
+        await sess.execute(
+            text("DELETE FROM placements WHERE id = :id"), {"id": str(placement_id)}
+        )
+        await sess.execute(
+            text("DELETE FROM tenants WHERE id = :id"), {"id": str(tenant_id)}
+        )
+
+
 TENANT_SCOPED_TABLES = (
     "placements",
     "timesheets",
@@ -688,6 +983,7 @@ TENANT_SCOPED_TABLES = (
     "bullhorn_credentials",
     "sms_conversations",
     "dashboard_users",
+    "email_sends",
 )
 
 
@@ -712,6 +1008,8 @@ async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
     cred_b = _uuid()
     conv_a = _uuid()
     conv_b = _uuid()
+    send_a = _uuid()
+    send_b = _uuid()
 
     async with admin_session() as sess:
         for tid, slug in [(tenant_a, f"iso-a-{tenant_a}"), (tenant_b, f"iso-b-{tenant_b}")]:
@@ -820,6 +1118,21 @@ async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
                     "state": "AWAITING_INITIAL",
                 },
             )
+        for esid, tid, aid in [(send_a, tenant_a, alert_a), (send_b, tenant_b, alert_b)]:
+            await sess.execute(
+                text(
+                    "INSERT INTO email_sends"
+                    " (id, tenant_id, alert_id, template_key, to_email)"
+                    " VALUES (:id, :tid, :aid, :key, :email)"
+                ),
+                {
+                    "id": str(esid),
+                    "tid": str(tid),
+                    "aid": str(aid),
+                    "key": "consecutive_miss_recruiter",
+                    "email": f"recruiter-{esid}@example.com",
+                },
+            )
 
     async with app_session(tenant_b) as sess:
         result = await sess.execute(
@@ -860,6 +1173,10 @@ async def test_all_tenant_scoped_tables_isolate_rows(table_name: str) -> None:
         )
         await sess.execute(
             text("DELETE FROM sms_conversations WHERE tenant_id = :a OR tenant_id = :b"),
+            {"a": str(tenant_a), "b": str(tenant_b)},
+        )
+        await sess.execute(
+            text("DELETE FROM email_sends WHERE tenant_id = :a OR tenant_id = :b"),
             {"a": str(tenant_a), "b": str(tenant_b)},
         )
         await sess.execute(

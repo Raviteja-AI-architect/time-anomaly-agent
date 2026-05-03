@@ -33,6 +33,8 @@ from src.agent.state import TimeAnomalyAlertState
 _MODULE = "src.agent.nodes.escalate_to_hitl_full"
 _WRITE_AUDIT = f"{_MODULE}.write_audit_event"
 _GET_SESSION = f"{_MODULE}.get_tenant_session"
+_SEND_EMAIL = f"{_MODULE}.send_email"
+_BIZ_OUTREACH = f"{_MODULE}.biz_outreach_request_recruiter"
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -241,3 +243,95 @@ async def test_escalate_to_hitl_full_exception_returns_error_dict_never_raises()
     assert "error_message" in result
     assert result["error_message"] is not None
     assert result["current_node"] == "escalate_to_hitl_full"
+
+
+# ---------------------------------------------------------------------------
+# Tests 7-9 — Phase 7 email path (biz_outreach_request_recruiter)
+# ---------------------------------------------------------------------------
+
+
+def _make_session_cm_with_placement() -> MagicMock:
+    """Session CM whose execute() returns a fetchone-able MagicMock (for placement query)."""
+    row = MagicMock()
+    row.candidate_name = "Alice Smith"
+    row.client_name = "Acme Corp"
+    execute_result = MagicMock()
+    execute_result.fetchone.return_value = row
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=execute_result)
+    session.commit = AsyncMock(return_value=None)
+
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=session)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return cm
+
+
+def _fake_rendered_email() -> MagicMock:
+    rendered = MagicMock()
+    rendered.subject = "Action Required"
+    rendered.body_html = "<p>Please review.</p>"
+    rendered.body_text = "Please review."
+    return rendered
+
+
+async def test_escalate_to_hitl_full_sends_email_when_recruiter_address_present() -> None:
+    """When recruiter_email_address is in state, send_email must be called once."""
+    from src.agent.nodes.escalate_to_hitl_full import escalate_to_hitl_full
+
+    state = _base_state(recruiter_email_address="recruiter@example.com")
+    session_cm = _make_session_cm_with_placement()
+
+    send_mock = AsyncMock(return_value="re-msg-123")
+    with (
+        patch(_GET_SESSION, return_value=session_cm),
+        patch(_WRITE_AUDIT, new=AsyncMock()),
+        patch(_BIZ_OUTREACH, new=AsyncMock(return_value=_fake_rendered_email())),
+        patch(_SEND_EMAIL, new=send_mock),
+    ):
+        result = await escalate_to_hitl_full(state)
+
+    send_mock.assert_called_once()
+    assert result["alert_state"] == "HITL_PENDING"
+
+
+async def test_escalate_to_hitl_full_email_failure_is_nonfatal() -> None:
+    """Even if send_email raises, HITL escalation must complete with alert_state='HITL_PENDING'."""
+    from src.agent.nodes.escalate_to_hitl_full import escalate_to_hitl_full
+
+    state = _base_state(recruiter_email_address="recruiter@example.com")
+    session_cm = _make_session_cm_with_placement()
+
+    with (
+        patch(_GET_SESSION, return_value=session_cm),
+        patch(_WRITE_AUDIT, new=AsyncMock()),
+        patch(_BIZ_OUTREACH, new=AsyncMock(return_value=_fake_rendered_email())),
+        patch(_SEND_EMAIL, new=AsyncMock(side_effect=Exception("resend down"))),
+    ):
+        result = await escalate_to_hitl_full(state)
+
+    assert result.get("alert_state") == "HITL_PENDING"
+    assert result.get("error_message") is None
+
+
+async def test_escalate_to_hitl_full_no_placement_falls_back_to_employee() -> None:
+    """Without a placement_id, biz_outreach_request_recruiter is still called with candidate_name='Employee'."""
+    from src.agent.nodes.escalate_to_hitl_full import escalate_to_hitl_full
+
+    state = _base_state(recruiter_email_address="recruiter@example.com", placement_id=None)
+    session_cm = _make_session_cm_with_placement()
+
+    render_mock = AsyncMock(return_value=_fake_rendered_email())
+    with (
+        patch(_GET_SESSION, return_value=session_cm),
+        patch(_WRITE_AUDIT, new=AsyncMock()),
+        patch(_BIZ_OUTREACH, new=render_mock),
+        patch(_SEND_EMAIL, new=AsyncMock(return_value="re-msg-xyz")),
+    ):
+        result = await escalate_to_hitl_full(state)
+
+    render_mock.assert_called_once()
+    _, kwargs = render_mock.call_args
+    assert kwargs.get("candidate_name") == "Employee"
+    assert result.get("alert_state") == "HITL_PENDING"
