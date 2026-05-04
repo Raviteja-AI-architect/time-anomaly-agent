@@ -1,0 +1,71 @@
+---
+description: v1 pilot deployment + branching conventions (carries through Step C)
+alwaysApply: true
+---
+
+The v1 pilot stack is locked. See `docs/decisions/001-004-*.md` for rationale. Do not introduce alternatives without an ADR.
+
+## Service stack — locked
+
+- Database: AWS RDS Postgres 16 (NOT Aurora, NOT Neon, NOT Supabase)
+- Compute: AWS ECS Fargate (NOT Lambda, NOT EC2, NOT App Runner)
+- Edge: ALB + ACM + Route 53
+- Email: AWS SES (NOT Resend — being replaced; new code targets SES)
+- SMS: Twilio (NOT SignalWire, NOT MessageBird)
+- Queue: AWS SQS (NOT Postgres-as-queue, NOT Redis Streams)
+- Cache: AWS ElastiCache Redis (`cache.t4g.micro`)
+- Secrets: AWS Secrets Manager (NOT Parameter Store, NOT env vars in task def)
+- IaC: Terraform (NOT CDK, NOT Pulumi)
+- CI/CD: GitHub Actions (NOT GitLab, NOT Jenkins)
+- Errors: Sentry
+- Logs: CloudWatch (auto-captures stdout from ECS)
+
+When proposing code, USE these. Do not suggest alternatives unless explicitly asked.
+
+## Branching
+
+- `main` is always deployable. Never push directly.
+- One branch per feature: `feature/<short-kebab-name>`
+- PR required for merge. CI must be green. Squash-merge only.
+- Never `--force-push` to `main`.
+- Never amend a pushed commit on a shared branch.
+- Delete branch after merge.
+
+## Workflow loop (must follow for every feature)
+
+1. Pick next pending TODO from `docs/v1-pilot-todos.md`.
+2. Read its plan in `docs/plans/NN-*.md`.
+3. `git checkout -b feature/<name>` from latest `main`.
+4. **Failing test FIRST** (CLAUDE.md rule #2 — non-negotiable).
+5. Watch test fail.
+6. Implement until test passes.
+7. Run full suite: `pytest -x` must be green.
+8. Run `ruff check .` clean.
+9. If schema touched: `alembic upgrade head && downgrade -1 && upgrade head` clean.
+10. Update `docs/v1-pilot-todos.md` to mark TODO as in-progress / done.
+11. Commit (descriptive message; reference plan doc).
+12. Show diff to user; **stop before push** unless user said "and push."
+
+## Migration rules
+
+- Numbered sequentially: 011, 012, 013...
+- Reversible (test downgrade locally before commit).
+- Additive only when columns added on existing tables (no `DROP COLUMN` in pilot).
+- Multi-tenant table → RLS policy in same migration → RLS isolation test in same PR.
+
+## Replacing Resend with SES
+
+Until Plan 08 lands: `src/email/resend_client.py` may exist. After Plan 08 lands:
+- File deleted
+- `grep -ri "resend"` returns hits only in `docs/decisions/002-*` and `docs/plans/`
+- All callers import `src.email.ses_client.send_email`
+
+## Things that should NEVER happen during deployment
+
+- Manual `psql` UPDATE/INSERT/DELETE against production tables (use migrations)
+- Force-push to `main`
+- Skip CI by merging without green
+- Hand-edit ECS task definitions (Terraform owns them)
+- `aws iam create-user` from a feature branch (Terraform owns IAM)
+- Push images tagged `latest` to ECR (always git SHA tags so rollback works)
+- Commit secrets to git, including in `infra/envs/*.tfvars` (use Secrets Manager)
